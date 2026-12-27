@@ -1,57 +1,137 @@
 
-import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+import * as THREE from
+  'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+
+/* ==========================================
+   JETSTREAM 2.0
+   Browser-based open-world flight simulator
+========================================== */
 
 const $ = id => document.getElementById(id);
 
-const loading = $('loading');
-const menu = $('menu');
-const game = $('game');
-const pause = $('pause');
-
-let renderer, scene, camera, clock, jet;
+let renderer, scene, camera, clock;
+let jet, ocean, sun, sky;
 let clouds = [];
+let terrainTiles = [];
+let trees = [];
+let rings = [];
+
 let active = false;
 let paused = false;
-
-let throttle = 0.55;
 let assist = true;
 let gear = true;
 let cameraMode = 0;
 let aircraftIndex = 0;
-
+let throttle = 0.55;
 let speed = 125;
-let alt = 1200;
+let altitude = 1200;
 let heading = 0;
 let pitch = 0;
 let roll = 0;
-let vertical = 0;
+let verticalSpeed = 0;
 let distance = 0;
 let boost = 0;
+let cameraYaw = 0;
+let cameraPitch = 0;
+let worldTime = 0.32;
+let worldMapVisible = false;
 
-let lastFrame = performance.now();
-let frames = 0;
-let fps = 0;
+let lastFpsTime = performance.now();
+let frameCount = 0;
 
-const aircraft = [
-  { name: 'F-22 RAPTOR', max: 650, accel: 85, turn: 1.15, color: 0x53616a },
-  { name: 'F-35 LIGHTNING', max: 590, accel: 78, turn: 1.05, color: 0x414b55 },
-  { name: 'C-130 HERCULES', max: 340, accel: 25, turn: 0.42, color: 0x66705e },
-  { name: 'A320 AIRLINER', max: 470, accel: 38, turn: 0.58, color: 0xb9c8d1 },
-  { name: 'X- EXPERIMENTAL', max: 780, accel: 110, turn: 1.3, color: 0x8c929a }
-];
+let oceanMaterial;
+let terrainMaterial;
+let currentQuality = 'medium';
 
 const keys = {};
+const pressed = {};
 
-function progress(value, message) {
-  $('loadbar').style.width = value + '%';
+const aircraft = [
+  {
+    name: 'F-22 RAPTOR',
+    maxSpeed: 650,
+    acceleration: 90,
+    turnRate: 1.2,
+    color: 0x66717a,
+    mass: 19000,
+    stall: 115
+  },
+  {
+    name: 'F-35 LIGHTNING',
+    maxSpeed: 590,
+    acceleration: 80,
+    turnRate: 1.1,
+    color: 0x505c66,
+    mass: 15000,
+    stall: 105
+  },
+  {
+    name: 'C-130 HERCULES',
+    maxSpeed: 340,
+    acceleration: 27,
+    turnRate: 0.42,
+    color: 0x65705c,
+    mass: 33000,
+    stall: 85
+  },
+  {
+    name: 'A320 AIRLINER',
+    maxSpeed: 470,
+    acceleration: 40,
+    turnRate: 0.58,
+    color: 0xc4cbd0,
+    mass: 42000,
+    stall: 105
+  },
+  {
+    name: 'X- EXPERIMENTAL',
+    maxSpeed: 780,
+    acceleration: 115,
+    turnRate: 1.35,
+    color: 0x93999e,
+    mass: 12000,
+    stall: 125
+  }
+];
+
+const qualitySettings = {
+  low: {
+    pixelRatio: 0.8,
+    terrainSegments: 32,
+    clouds: 25,
+    shadows: false,
+    trees: 400
+  },
+  medium: {
+    pixelRatio: 1,
+    terrainSegments: 48,
+    clouds: 55,
+    shadows: true,
+    trees: 850
+  },
+  high: {
+    pixelRatio: 1.4,
+    terrainSegments: 72,
+    clouds: 90,
+    shadows: true,
+    trees: 1400
+  }
+};
+
+function setProgress(percent, message) {
+  $('loadbar').style.width = percent + '%';
   $('loadtext').textContent = message;
 }
 
-function toast(message) {
+function notify(message) {
   $('toast').textContent = message;
+  clearTimeout(notify.timer);
+  notify.timer = setTimeout(() => {
+    $('toast').textContent = '';
+  }, 2600);
 }
 
-function makeMat(color, roughness = 0.8, metalness = 0) {
+function mat(color, roughness = 0.8, metalness = 0) {
   return new THREE.MeshStandardMaterial({
     color,
     roughness,
@@ -59,341 +139,865 @@ function makeMat(color, roughness = 0.8, metalness = 0) {
   });
 }
 
-// PROCEDURAL TERRAIN
+/* ==========================================
+   PROCEDURAL TERRAIN
+========================================== */
 
-function heightAt(x, z) {
-  const n =
-    Math.sin(x * 0.00045) * Math.cos(z * 0.00038) +
-    0.45 * Math.sin(x * 0.0011 + z * 0.0007) +
-    0.25 * Math.cos(z * 0.0015);
-
-  const island1 = Math.max(
-    0,
-    1 - Math.sqrt((x - 2200) ** 2 + (z + 900) ** 2) / 4800
-  );
-
-  const island2 = Math.max(
-    0,
-    1 - Math.sqrt((x + 5200) ** 2 + (z - 3300) ** 2) / 3800
-  );
-
-  return Math.max(0, n) * Math.max(island1, island2) * 1250;
+function hash(x, z) {
+  const n = Math.sin(x * 127.1 + z * 311.7) * 43758.5453;
+  return n - Math.floor(n);
 }
 
-function buildWorld() {
-  const oceanGeometry = new THREE.PlaneGeometry(
-    180000,
-    180000
+function noise2D(x, z) {
+  const ix = Math.floor(x);
+  const iz = Math.floor(z);
+
+  const fx = x - ix;
+  const fz = z - iz;
+
+  const u = fx * fx * (3 - 2 * fx);
+  const v = fz * fz * (3 - 2 * fz);
+
+  const a = hash(ix, iz);
+  const b = hash(ix + 1, iz);
+  const c = hash(ix, iz + 1);
+  const d = hash(ix + 1, iz + 1);
+
+  return THREE.MathUtils.lerp(
+    THREE.MathUtils.lerp(a, b, u),
+    THREE.MathUtils.lerp(c, d, u),
+    v
+  );
+}
+
+function fbm(x, z) {
+  let value = 0;
+  let amplitude = 0.5;
+  let frequency = 1;
+
+  for (let i = 0; i < 5; i++) {
+    value += noise2D(
+      x * frequency,
+      z * frequency
+    ) * amplitude;
+
+    amplitude *= 0.5;
+    frequency *= 2;
+  }
+
+  return value;
+}
+
+function islandShape(x, z, cx, cz, radius) {
+  const dx = x - cx;
+  const dz = z - cz;
+
+  const angle = Math.atan2(dz, dx);
+  const distortion =
+    1 +
+    Math.sin(angle * 5) * 0.12 +
+    Math.cos(angle * 9) * 0.07;
+
+  return Math.max(
+    0,
+    1 - Math.sqrt(dx * dx + dz * dz) /
+      (radius * distortion)
+  );
+}
+
+function heightAt(x, z) {
+  const islands = [
+    islandShape(x, z, 2200, -900, 4800),
+    islandShape(x, z, -5200, 3300, 3800),
+    islandShape(x, z, 8500, 6500, 3200),
+    islandShape(x, z, -11000, -6500, 4200)
+  ];
+
+  const shape = Math.max(...islands);
+
+  if (shape <= 0) return -28;
+
+  const continentalNoise =
+    fbm(x * 0.00065, z * 0.00065);
+
+  const detailNoise =
+    fbm(x * 0.002, z * 0.002);
+
+  const erosion =
+    Math.pow(shape, 1.45) *
+    (0.65 + continentalNoise * 0.7);
+
+  let height =
+    erosion * 1700 +
+    detailNoise * shape * 180;
+
+  // Erosion-style drainage valleys
+  const valley = Math.abs(
+    Math.sin(x * 0.0008 + z * 0.0004)
   );
 
-  const oceanMaterial = new THREE.MeshStandardMaterial({
-    color: 0x15516b,
-    roughness: 0.28,
-    metalness: 0.22
-  });
+  height -= Math.pow(valley, 5) * shape * 120;
 
-  const ocean = new THREE.Mesh(
-    oceanGeometry,
-    oceanMaterial
-  );
+  return Math.max(-28, height - 80);
+}
 
-  ocean.rotation.x = -Math.PI / 2;
-  ocean.position.y = -35;
-  scene.add(ocean);
+/* ==========================================
+   PROCEDURAL TEXTURES
+========================================== */
 
-  // Terrain tiles
+function createNoiseTexture(type) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
 
-  for (let ix = -3; ix <= 3; ix++) {
-    for (let iz = -3; iz <= 3; iz++) {
+  const ctx = canvas.getContext('2d');
+  const image = ctx.createImageData(512, 512);
 
-      const ox = ix * 6000;
-      const oz = iz * 6000;
+  for (let y = 0; y < 512; y++) {
+    for (let x = 0; x < 512; x++) {
+      const i = (y * 512 + x) * 4;
 
-      const geometry = new THREE.PlaneGeometry(
-        6000,
-        6000,
-        64,
-        64
-      );
+      const n = Math.random();
+      const wave =
+        Math.sin(x * 0.08 + Math.sin(y * 0.04)) * 5;
 
-      geometry.rotateX(-Math.PI / 2);
+      let r, g, b;
 
-      const positions = geometry.attributes.position;
-
-      for (let i = 0; i < positions.count; i++) {
-        const x = positions.getX(i) + ox;
-        const z = positions.getZ(i) + oz;
-
-        positions.setY(i, heightAt(x, z) - 28);
+      if (type === 'grass') {
+        r = 49 + n * 28 + wave;
+        g = 67 + n * 37 + wave;
+        b = 39 + n * 18;
+      } else if (type === 'rock') {
+        r = 65 + n * 55;
+        g = 65 + n * 53;
+        b = 62 + n * 48;
+      } else {
+        r = 176 + n * 32;
+        g = 157 + n * 26;
+        b = 115 + n * 22;
       }
 
-      geometry.computeVertexNormals();
-
-      const material = new THREE.MeshStandardMaterial({
-        color: 0x526f55,
-        roughness: 1,
-        metalness: 0
-      });
-
-      const terrain = new THREE.Mesh(
-        geometry,
-        material
-      );
-
-      terrain.position.set(ox, 0, oz);
-      scene.add(terrain);
+      image.data[i] = r;
+      image.data[i + 1] = g;
+      image.data[i + 2] = b;
+      image.data[i + 3] = 255;
     }
   }
 
-  // Forest
+  ctx.putImageData(image, 0, 0);
 
-  const treeGeometry = new THREE.ConeGeometry(13, 65, 5);
-  const treeMaterial = makeMat(0x244b37, 1);
+  const texture = new THREE.CanvasTexture(canvas);
 
-  for (let i = 0; i < 600; i++) {
-    const x = (Math.random() - 0.5) * 33000;
-    const z = (Math.random() - 0.5) * 33000;
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+
+  return texture;
+}
+
+function createTerrainMaterial() {
+  const grass = createNoiseTexture('grass');
+
+  grass.repeat.set(10, 10);
+
+  return new THREE.MeshStandardMaterial({
+    map: grass,
+    roughness: 0.98,
+    metalness: 0
+  });
+}
+
+/* ==========================================
+   OCEAN SHADER
+========================================== */
+
+function createOcean() {
+  const geometry = new THREE.PlaneGeometry(
+    180000,
+    180000,
+    180,
+    180
+  );
+
+  oceanMaterial = new THREE.ShaderMaterial({
+    uniforms: {
+      time: { value: 0 },
+      sunDirection: {
+        value: new THREE.Vector3(-0.4, 0.8, 0.3).normalize()
+      },
+      waterColor: {
+        value: new THREE.Color(0x06334b)
+      },
+      shallowColor: {
+        value: new THREE.Color(0x26788b)
+      }
+    },
+
+    vertexShader: `
+      uniform float time;
+
+      varying vec3 vWorldPosition;
+      varying vec3 vNormal;
+      varying vec2 vUv;
+
+      void main() {
+        vec3 p = position;
+
+        float w1 = sin(p.x * 0.014 + time * 0.75) * 0.65;
+        float w2 = cos(p.y * 0.018 + time * 0.62) * 0.35;
+        float w3 = sin((p.x + p.y) * 0.009 + time) * 0.42;
+
+        p.z += w1 + w2 + w3;
+
+        vec4 world = modelMatrix * vec4(p, 1.0);
+
+        vWorldPosition = world.xyz;
+        vNormal = normalize(normalMatrix * vec3(
+          -cos(p.x * 0.014 + time * 0.75) * 0.009,
+          sin(p.y * 0.018 + time * 0.62) * 0.006,
+          1.0
+        ));
+
+        vUv = uv;
+
+        gl_Position =
+          projectionMatrix *
+          viewMatrix *
+          world;
+      }
+    `,
+
+    fragmentShader: `
+      uniform float time;
+      uniform vec3 sunDirection;
+      uniform vec3 waterColor;
+      uniform vec3 shallowColor;
+
+      varying vec3 vWorldPosition;
+      varying vec3 vNormal;
+      varying vec2 vUv;
+
+      void main() {
+        vec3 N = normalize(vNormal);
+        vec3 V = normalize(cameraPosition - vWorldPosition);
+
+        float fresnel = pow(
+          1.0 - max(dot(N, V), 0.0),
+          4.0
+        );
+
+        vec3 reflected = reflect(-sunDirection, N);
+
+        float specular = pow(
+          max(dot(reflected, V), 0.0),
+          100.0
+        );
+
+        float broadHighlight = pow(
+          max(dot(reflected, V), 0.0),
+          12.0
+        );
+
+        float variation =
+          0.5 + 0.5 * sin(
+            vWorldPosition.x * 0.003 +
+            vWorldPosition.z * 0.002 +
+            time * 0.2
+          );
+
+        vec3 base = mix(
+          waterColor,
+          shallowColor,
+          fresnel * 0.5 + variation * 0.08
+        );
+
+        base += vec3(0.5, 0.62, 0.72) * specular;
+        base += vec3(0.08, 0.13, 0.18) * broadHighlight;
+
+        gl_FragColor = vec4(base, 1.0);
+      }
+    `
+  });
+
+  ocean = new THREE.Mesh(geometry, oceanMaterial);
+  ocean.rotation.x = -Math.PI / 2;
+  ocean.position.y = -32;
+  ocean.frustumCulled = false;
+
+  scene.add(ocean);
+}
+
+/* ==========================================
+   ATMOSPHERE AND LIGHTING
+========================================== */
+
+function createSky() {
+  const geometry = new THREE.SphereGeometry(
+    90000,
+    32,
+    20
+  );
+
+  const material = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+
+    uniforms: {
+      sunHeight: { value: 0.7 },
+      horizonColor: {
+        value: new THREE.Color(0xb8d1dd)
+      },
+      zenithColor: {
+        value: new THREE.Color(0x36749f)
+      }
+    },
+
+    vertexShader: `
+      varying vec3 vPosition;
+
+      void main() {
+        vPosition = position;
+
+        gl_Position = projectionMatrix *
+          modelViewMatrix *
+          vec4(position, 1.0);
+      }
+    `,
+
+    fragmentShader: `
+      uniform vec3 horizonColor;
+      uniform vec3 zenithColor;
+      uniform float sunHeight;
+
+      varying vec3 vPosition;
+
+      void main() {
+        float h = normalize(vPosition).y;
+
+        float blend = smoothstep(-0.15, 0.8, h);
+
+        vec3 sky = mix(
+          horizonColor,
+          zenithColor,
+          blend
+        );
+
+        float horizonGlow =
+          exp(-abs(h) * 8.0) * 0.18;
+
+        sky += vec3(0.16, 0.19, 0.22) * horizonGlow;
+
+        gl_FragColor = vec4(sky, 1.0);
+      }
+    `
+  });
+
+  sky = new THREE.Mesh(geometry, material);
+  scene.add(sky);
+}
+
+function updateLighting(dt) {
+  worldTime = (worldTime + dt * 0.00045) % 1;
+
+  const preset = $('timeOfDay').value;
+
+  let sunAngle;
+
+  if (preset === 'night') {
+    sunAngle = -0.35;
+  } else if (preset === 'sunset') {
+    sunAngle = 0.08;
+  } else {
+    sunAngle = Math.sin(worldTime * Math.PI * 2);
+    sunAngle = Math.max(0.18, sunAngle);
+  }
+
+  const intensity = Math.max(0.04, sunAngle);
+
+  sun.position.set(
+    -10000,
+    sunAngle * 18000,
+    8000
+  );
+
+  sun.intensity = intensity * 3.2;
+
+  sun.color.setHSL(
+    0.10 + intensity * 0.035,
+    0.4,
+    0.85
+  );
+
+  scene.fog.color.setHSL(
+    0.55,
+    0.2,
+    0.42 + intensity * 0.28
+  );
+
+  scene.fog.density = preset === 'night'
+    ? 0.000025
+    : 0.000018;
+
+  sky.material.uniforms.sunHeight.value = sunAngle;
+  sky.material.uniforms.zenithColor.value.set(
+    preset === 'night' ? 0x071526 :
+    preset === 'sunset' ? 0x654b55 :
+    0x36749f
+  );
+
+  sky.material.uniforms.horizonColor.value.set(
+    preset === 'night' ? 0x172536 :
+    preset === 'sunset' ? 0xd08b68 :
+    0xb8d1dd
+  );
+
+  renderer.toneMappingExposure =
+    preset === 'night' ? 0.8 : 1.1;
+}
+
+/* ==========================================
+   WORLD GENERATION
+========================================== */
+
+function createTerrainTile(ix, iz) {
+  const size = 6000;
+  const segments = qualitySettings[currentQuality].terrainSegments;
+
+  const geometry = new THREE.PlaneGeometry(
+    size,
+    size,
+    segments,
+    segments
+  );
+
+  geometry.rotateX(-Math.PI / 2);
+
+  const positions = geometry.attributes.position;
+
+  const ox = ix * size;
+  const oz = iz * size;
+
+  for (let i = 0; i < positions.count; i++) {
+    const x = positions.getX(i) + ox;
+    const z = positions.getZ(i) + oz;
+
+    positions.setY(i, heightAt(x, z));
+  }
+
+  geometry.computeVertexNormals();
+
+  const mesh = new THREE.Mesh(
+    geometry,
+    terrainMaterial
+  );
+
+  mesh.position.set(ox, 0, oz);
+  mesh.receiveShadow = true;
+  mesh.userData.tileX = ix;
+  mesh.userData.tileZ = iz;
+
+  scene.add(mesh);
+  terrainTiles.push(mesh);
+}
+
+function createForests() {
+  const settings = qualitySettings[currentQuality];
+
+  const geometry = new THREE.ConeGeometry(12, 55, 5);
+  const material = mat(0x293c2d, 0.95);
+
+  const instances = new THREE.InstancedMesh(
+    geometry,
+    material,
+    settings.trees
+  );
+
+  const dummy = new THREE.Object3D();
+
+  let placed = 0;
+
+  for (let i = 0; i < settings.trees * 4; i++) {
+    if (placed >= settings.trees) break;
+
+    const x = (Math.random() - 0.5) * 35000;
+    const z = (Math.random() - 0.5) * 35000;
     const y = heightAt(x, z);
 
-    if (y > 60 && Math.random() > 0.3) {
-      const tree = new THREE.Mesh(
-        treeGeometry,
-        treeMaterial
-      );
+    if (y < 100) continue;
 
-      tree.position.set(x, y + 25, z);
-      tree.scale.setScalar(0.6 + Math.random() * 1.2);
+    dummy.position.set(x, y + 22, z);
+    dummy.rotation.y = Math.random() * Math.PI;
+    dummy.scale.setScalar(0.6 + Math.random() * 0.9);
+    dummy.updateMatrix();
 
-      scene.add(tree);
-    }
+    instances.setMatrixAt(placed++, dummy.matrix);
   }
 
-  // City
+  instances.count = placed;
+  scene.add(instances);
+  trees.push(instances);
+}
 
-  const city = new THREE.Group();
-  const buildingMaterial = makeMat(0x657985, 0.55, 0.35);
+function createCity() {
+  const group = new THREE.Group();
 
-  for (let i = 0; i < 65; i++) {
-    const height = 35 + Math.random() * 250;
-    const width = 25 + Math.random() * 55;
+  const materials = [
+    mat(0x687986, 0.45, 0.55),
+    mat(0x84939b, 0.5, 0.4),
+    mat(0x354b5c, 0.3, 0.7)
+  ];
+
+  for (let i = 0; i < 90; i++) {
+    const h = 35 + Math.random() * 280;
+    const w = 24 + Math.random() * 55;
+    const d = 24 + Math.random() * 55;
 
     const building = new THREE.Mesh(
-      new THREE.BoxGeometry(width, height, width),
-      buildingMaterial
+      new THREE.BoxGeometry(w, h, d),
+      materials[i % materials.length]
     );
 
     building.position.set(
-      900 + (i % 13) * 115,
-      height / 2 - 15,
-      900 + Math.floor(i / 13) * 115
+      900 + (i % 15) * 115,
+      h / 2 - 20,
+      900 + Math.floor(i / 15) * 115
     );
 
-    city.add(building);
+    building.castShadow = true;
+    building.receiveShadow = true;
+
+    group.add(building);
   }
 
-  scene.add(city);
+  scene.add(group);
+}
 
-  // Airport runway
+function createAirport() {
+  const runwayMaterial = mat(0x30383d, 0.95);
 
   const runway = new THREE.Mesh(
-    new THREE.BoxGeometry(130, 2, 1800),
-    makeMat(0x30383c, 0.95)
+    new THREE.BoxGeometry(130, 2, 1900),
+    runwayMaterial
   );
 
-  runway.position.set(0, -20, 0);
+  runway.position.set(0, -25, 0);
+  runway.receiveShadow = true;
   scene.add(runway);
 
-  for (let i = 0; i < 15; i++) {
-    const marking = new THREE.Mesh(
-      new THREE.BoxGeometry(4, 1, 45),
-      makeMat(0xe4e8e5)
+  const markings = new THREE.Group();
+
+  for (let i = 0; i < 25; i++) {
+    const stripe = new THREE.Mesh(
+      new THREE.BoxGeometry(4, 1, 35),
+      mat(0xe3e5e4)
     );
 
-    marking.position.set(0, -18, -820 + i * 115);
-    scene.add(marking);
+    stripe.position.set(0, -23, -900 + i * 75);
+    markings.add(stripe);
   }
 
-  // Cloud formations
+  scene.add(markings);
 
-  for (let i = 0; i < 85; i++) {
+  const tower = new THREE.Mesh(
+    new THREE.BoxGeometry(20, 65, 20),
+    mat(0x87949b, 0.45, 0.35)
+  );
+
+  tower.position.set(140, 10, 100);
+  scene.add(tower);
+}
+
+/* ==========================================
+   CLOUD GENERATION
+========================================== */
+
+function createClouds() {
+  const count = qualitySettings[currentQuality].clouds;
+
+  const cloudMaterial = new THREE.MeshStandardMaterial({
+    color: 0xdde6ed,
+    roughness: 1,
+    transparent: true,
+    opacity: 0.7,
+    depthWrite: false
+  });
+
+  for (let i = 0; i < count; i++) {
     const cloud = new THREE.Group();
 
-    for (let j = 0; j < 5; j++) {
-      const material = new THREE.MeshBasicMaterial({
-        color: 0xf1f5f7,
-        transparent: true,
-        opacity: 0.16,
-        depthWrite: false
-      });
+    const puffCount = 4 + Math.floor(Math.random() * 5);
 
-      const sphere = new THREE.Mesh(
-        new THREE.SphereGeometry(
-          100 + Math.random() * 130,
-          8,
-          6
-        ),
-        material
+    for (let j = 0; j < puffCount; j++) {
+      const size = 90 + Math.random() * 180;
+
+      const puff = new THREE.Mesh(
+        new THREE.SphereGeometry(size, 10, 8),
+        cloudMaterial.clone()
       );
 
-      sphere.position.set(
-        (Math.random() - 0.5) * 250,
-        Math.random() * 70,
-        (Math.random() - 0.5) * 220
+      puff.position.set(
+        (Math.random() - 0.5) * 300,
+        Math.random() * 65,
+        (Math.random() - 0.5) * 230
       );
 
-      sphere.scale.y = 0.35;
-      cloud.add(sphere);
+      puff.scale.y = 0.4;
+      cloud.add(puff);
     }
 
     cloud.position.set(
       (Math.random() - 0.5) * 45000,
-      1500 + Math.random() * 2500,
+      1800 + Math.random() * 3000,
       (Math.random() - 0.5) * 45000
     );
+
+    cloud.userData.speed = 5 + Math.random() * 12;
 
     scene.add(cloud);
     clouds.push(cloud);
   }
 }
 
-// AIRCRAFT MODEL
+function updateClouds(dt) {
+  for (const cloud of clouds) {
+    cloud.position.x += cloud.userData.speed * dt;
 
-function buildJet() {
+    if (cloud.position.x > jet.position.x + 25000) {
+      cloud.position.x = jet.position.x - 25000;
+    }
+  }
+}
+
+/* ==========================================
+   AIRCRAFT MODEL
+========================================== */
+
+function createJet() {
   jet = new THREE.Group();
 
-  const bodyMaterial = makeMat(
-    aircraft[aircraftIndex].color,
-    0.36,
-    0.72
-  );
+  const spec = aircraft[aircraftIndex];
 
-  const darkMaterial = makeMat(0x202b32, 0.3, 0.65);
-
-  const glassMaterial = new THREE.MeshStandardMaterial({
-    color: 0x142e40,
-    metalness: 0.8,
-    roughness: 0.12
+  const bodyMaterial = new THREE.MeshStandardMaterial({
+    color: spec.color,
+    roughness: 0.32,
+    metalness: 0.78
   });
 
+  const darkMaterial = mat(0x151c22, 0.25, 0.8);
+
+  const glassMaterial = new THREE.MeshPhysicalMaterial({
+    color: 0x142a3a,
+    metalness: 0.7,
+    roughness: 0.1,
+    clearcoat: 1
+  });
+
+  // Fuselage
   const fuselage = new THREE.Mesh(
-    new THREE.ConeGeometry(12, 115, 8),
+    new THREE.CylinderGeometry(7, 12, 105, 16),
     bodyMaterial
   );
 
   fuselage.rotation.x = Math.PI / 2;
-  fuselage.scale.set(1, 1, 1.3);
+  fuselage.position.z = 5;
   jet.add(fuselage);
 
-  const body = new THREE.Mesh(
-    new THREE.CylinderGeometry(10, 13, 95, 10),
+  // Nose
+  const nose = new THREE.Mesh(
+    new THREE.ConeGeometry(7, 38, 16),
     bodyMaterial
   );
 
-  body.rotation.x = Math.PI / 2;
-  body.position.z = 22;
-  jet.add(body);
+  nose.rotation.x = -Math.PI / 2;
+  nose.position.z = -65;
+  jet.add(nose);
 
-  const wings = new THREE.Mesh(
-    new THREE.BoxGeometry(150, 3, 42),
+  // Wings
+  const wingShape = new THREE.Shape();
+
+  wingShape.moveTo(-75, 30);
+  wingShape.lineTo(-12, -4);
+  wingShape.lineTo(12, -4);
+  wingShape.lineTo(75, 30);
+  wingShape.lineTo(68, 48);
+  wingShape.lineTo(-68, 48);
+  wingShape.closePath();
+
+  const wing = new THREE.Mesh(
+    new THREE.ShapeGeometry(wingShape),
     bodyMaterial
   );
 
-  wings.position.set(0, 0, 5);
-  wings.rotation.y = 0.13;
-  jet.add(wings);
+  wing.rotation.x = -Math.PI / 2;
+  wing.position.y = -1;
+  jet.add(wing);
 
+  // Tail wings
   const tail = new THREE.Mesh(
-    new THREE.BoxGeometry(65, 2.5, 24),
+    new THREE.BoxGeometry(55, 2.5, 23),
     bodyMaterial
   );
 
-  tail.position.set(0, 0, 48);
+  tail.position.set(0, 1, 48);
   jet.add(tail);
 
+  // Vertical stabilizers
   for (const side of [-1, 1]) {
     const fin = new THREE.Mesh(
-      new THREE.BoxGeometry(3, 33, 32),
+      new THREE.BoxGeometry(3, 29, 27),
       bodyMaterial
     );
 
-    fin.position.set(side * 25, 16, 42);
-    fin.rotation.z = side * 0.25;
-
+    fin.position.set(side * 24, 15, 39);
+    fin.rotation.z = side * 0.2;
     jet.add(fin);
   }
 
+  // Cockpit
   const cockpit = new THREE.Mesh(
-    new THREE.SphereGeometry(12, 12, 8),
+    new THREE.SphereGeometry(10, 16, 12),
     glassMaterial
   );
 
-  cockpit.scale.set(0.75, 0.48, 1.7);
-  cockpit.position.set(0, 10, -20);
+  cockpit.scale.set(0.78, 0.48, 1.8);
+  cockpit.position.set(0, 9, -29);
   jet.add(cockpit);
 
+  // Engine nacelles and exhaust
   for (const side of [-1, 1]) {
     const engine = new THREE.Mesh(
-      new THREE.CylinderGeometry(4, 5, 35, 10),
+      new THREE.CylinderGeometry(4.5, 5.5, 36, 16),
       darkMaterial
     );
 
     engine.rotation.x = Math.PI / 2;
-    engine.position.set(side * 9, -2, 55);
+    engine.position.set(side * 9, -2, 54);
     jet.add(engine);
+
+    const nozzle = new THREE.Mesh(
+      new THREE.CylinderGeometry(4, 4, 8, 16),
+      mat(0x343b40, 0.28, 0.9)
+    );
+
+    nozzle.rotation.x = Math.PI / 2;
+    nozzle.position.set(side * 9, -2, 75);
+    jet.add(nozzle);
   }
 
-  const engineGlow = new THREE.Mesh(
-    new THREE.ConeGeometry(5, 35, 10),
-    new THREE.MeshBasicMaterial({
-      color: 0x49cfff,
-      transparent: true,
-      opacity: 0.7
-    })
+  const glowMaterial = new THREE.MeshBasicMaterial({
+    color: 0x49cfff,
+    transparent: true,
+    opacity: 0.55
+  });
+
+  const glow = new THREE.Mesh(
+    new THREE.ConeGeometry(5, 34, 12),
+    glowMaterial
   );
 
-  engineGlow.rotation.x = -Math.PI / 2;
-  engineGlow.position.set(0, 0, 83);
-  engineGlow.name = 'engineGlow';
+  glow.rotation.x = Math.PI / 2;
+  glow.position.set(0, -2, 94);
+  glow.name = 'engineGlow';
 
-  jet.add(engineGlow);
+  jet.add(glow);
 
-  jet.position.set(0, alt, 0);
+  // Landing gear
+  const gearMaterial = darkMaterial;
+
+  for (const side of [-1, 1]) {
+    const strut = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.8, 1, 15, 8),
+      gearMaterial
+    );
+
+    strut.position.set(side * 13, -12, 12);
+    strut.name = 'gearStrut';
+    jet.add(strut);
+
+    const wheel = new THREE.Mesh(
+      new THREE.TorusGeometry(3.2, 1.3, 8, 12),
+      darkMaterial
+    );
+
+    wheel.position.set(side * 13, -20, 12);
+    wheel.rotation.y = Math.PI / 2;
+    wheel.name = 'gearWheel';
+    jet.add(wheel);
+  }
+
+  jet.position.set(0, altitude, 0);
   scene.add(jet);
+
+  updateGearVisual();
 }
 
 function rebuildJet() {
   const position = jet.position.clone();
+  const rotation = jet.rotation.clone();
 
   scene.remove(jet);
-  buildJet();
+  createJet();
 
   jet.position.copy(position);
-  toast(aircraft[aircraftIndex].name);
+  jet.rotation.copy(rotation);
+
+  notify(aircraft[aircraftIndex].name);
 }
 
-// INITIALIZATION
+function updateGearVisual() {
+  if (!jet) return;
 
-function init() {
+  jet.traverse(object => {
+    if (
+      object.name === 'gearStrut' ||
+      object.name === 'gearWheel'
+    ) {
+      object.visible = gear;
+    }
+  });
+}
+
+/* ==========================================
+   INITIALIZATION
+========================================== */
+
+function initialize() {
   try {
+    currentQuality = $('quality').value;
+
     renderer = new THREE.WebGLRenderer({
       canvas: $('scene'),
-      antialias: false,
-      powerPreference: 'high-performance'
+      antialias: currentQuality !== 'low',
+      powerPreference: 'high-performance',
+      alpha: false
     });
 
     renderer.setPixelRatio(
-      Math.min(window.devicePixelRatio || 1, 1.5)
+      Math.min(
+        window.devicePixelRatio || 1,
+        qualitySettings[currentQuality].pixelRatio
+      )
     );
 
     renderer.setSize(innerWidth, innerHeight, false);
 
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.15;
+    renderer.toneMappingExposure = 1.1;
+
+    renderer.shadowMap.enabled =
+      qualitySettings[currentQuality].shadows;
+
+    renderer.shadowMap.type =
+      THREE.PCFSoftShadowMap;
 
     scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x83b7d3);
-    scene.fog = new THREE.FogExp2(0x9bbdc9, 0.000035);
+
+    scene.fog = new THREE.FogExp2(
+      0xa7c1d0,
+      0.000018
+    );
 
     camera = new THREE.PerspectiveCamera(
       65,
@@ -404,220 +1008,306 @@ function init() {
 
     clock = new THREE.Clock();
 
+    setProgress(10, 'INITIALIZING RENDERER');
+
     scene.add(
       new THREE.HemisphereLight(
-        0xcceaff,
-        0x53616a,
-        1.7
+        0xcce4f6,
+        0x454c44,
+        1.4
       )
     );
 
-    const sun = new THREE.DirectionalLight(
-      0xffedcf,
-      2.3
+    sun = new THREE.DirectionalLight(
+      0xffefd8,
+      3
     );
 
-    sun.position.set(-4000, 8000, 3000);
+    sun.position.set(-10000, 18000, 8000);
+    sun.castShadow = renderer.shadowMap.enabled;
+
+    sun.shadow.mapSize.set(1024, 1024);
+    sun.shadow.camera.left = -5000;
+    sun.shadow.camera.right = 5000;
+    sun.shadow.camera.top = 5000;
+    sun.shadow.camera.bottom = -5000;
+
     scene.add(sun);
 
-    progress(25, 'GENERATING TERRAIN...');
-    buildWorld();
+    setProgress(20, 'GENERATING ATMOSPHERE');
 
-    progress(65, 'PREPARING AIRCRAFT...');
-    buildJet();
+    createSky();
 
-    progress(85, 'CONFIGURING FLIGHT SYSTEMS...');
+    setProgress(30, 'GENERATING OCEAN');
+
+    createOcean();
+
+    terrainMaterial = createTerrainMaterial();
+
+    setProgress(40, 'GENERATING ISLANDS');
+
+    for (let x = -3; x <= 3; x++) {
+      for (let z = -3; z <= 3; z++) {
+        createTerrainTile(x, z);
+      }
+    }
+
+    setProgress(60, 'GENERATING WORLD');
+
+    createForests();
+    createCity();
+    createAirport();
+
+    setProgress(75, 'GENERATING CLOUDS');
+
+    createClouds();
+
+    setProgress(88, 'PREPARING AIRCRAFT');
+
+    createJet();
+
+    setProgress(95, 'CONFIGURING FLIGHT SYSTEMS');
+
     resize();
+    updateLighting(0);
+    drawMap($('worldMap'));
 
-    progress(100, 'READY');
+    setProgress(100, 'SYSTEM READY');
 
     setTimeout(() => {
-      loading.classList.add('hidden');
-      menu.classList.remove('hidden');
-      drawMap($('worldMap'));
-    }, 350);
+      $('loading').classList.add('hidden');
+      $('menu').classList.remove('hidden');
+    }, 500);
 
     requestAnimationFrame(loop);
 
   } catch (error) {
-    $('loadtext').textContent =
-      'INITIALIZATION FAILED: ' + error.message;
-
     console.error(error);
+
+    $('loadtext').textContent =
+      'ENGINE ERROR: ' + error.message;
   }
 }
 
-// CONTROLLER INPUT
-
-let previousButtons = [];
+/* ==========================================
+   XBOX AND KEYBOARD INPUT
+========================================== */
 
 function deadzone(value) {
-  return Math.abs(value) < 0.13
-    ? 0
-    : (Math.abs(value) - 0.13) / 0.87 * Math.sign(value);
+  if (Math.abs(value) < 0.14) return 0;
+
+  return Math.sign(value) *
+    ((Math.abs(value) - 0.14) / 0.86);
 }
 
-function buttonPressed(gamepad, index) {
-  const current = !!gamepad.buttons[index]?.pressed;
-  const previous = !!previousButtons[index];
+function edgePressed(name, value) {
+  const previous = !!pressed[name];
 
-  previousButtons[index] = current;
+  pressed[name] = value;
 
-  return current && !previous;
+  return value && !previous;
 }
 
-function input() {
-  const gamepad = navigator.getGamepads
-    ? navigator.getGamepads()[0]
-    : null;
-
-  let ax = 0;
-  let ay = 0;
-  let cx = 0;
-  let cy = 0;
+function readInput() {
+  let x = 0;
+  let y = 0;
+  let lookX = 0;
+  let lookY = 0;
+  let rudder = 0;
   let rt = 0;
   let lt = 0;
 
-  if (gamepad) {
-    ax = deadzone(gamepad.axes[0] || 0);
-    ay = deadzone(gamepad.axes[1] || 0);
-    cx = deadzone(gamepad.axes[2] || 0);
-    cy = deadzone(gamepad.axes[3] || 0);
+  const pads = navigator.getGamepads
+    ? navigator.getGamepads()
+    : [];
 
-    rt = gamepad.buttons[7]?.value || 0;
-    lt = gamepad.buttons[6]?.value || 0;
+  const pad = pads[0];
 
-    if (buttonPressed(gamepad, 0)) boost = 1;
-    if (buttonPressed(gamepad, 1)) assist = !assist;
-    if (buttonPressed(gamepad, 2)) gear = !gear;
+  if (pad) {
+    x = deadzone(pad.axes[0] || 0);
+    y = deadzone(pad.axes[1] || 0);
 
-    if (buttonPressed(gamepad, 3)) {
-      cameraMode = (cameraMode + 1) % 3;
+    lookX = deadzone(pad.axes[2] || 0);
+    lookY = deadzone(pad.axes[3] || 0);
+
+    lt = pad.buttons[6]?.value || 0;
+    rt = pad.buttons[7]?.value || 0;
+
+    rudder =
+      Number(!!pad.buttons[4]?.pressed) * -1 +
+      Number(!!pad.buttons[5]?.pressed);
+
+    if (edgePressed('A', pad.buttons[0]?.pressed)) {
+      boost = 1.5;
     }
 
-    if (buttonPressed(gamepad, 8)) toggleMap();
-    if (buttonPressed(gamepad, 9)) togglePause();
+    if (edgePressed('B', pad.buttons[1]?.pressed)) {
+      assist = !assist;
+      $('assistSetting').checked = assist;
+      notify('FLIGHT ASSISTANCE ' + (assist ? 'ON' : 'OFF'));
+    }
+
+    if (edgePressed('X', pad.buttons[2]?.pressed)) {
+      gear = !gear;
+      updateGearVisual();
+      notify('LANDING GEAR ' + (gear ? 'DOWN' : 'UP'));
+    }
+
+    if (edgePressed('Y', pad.buttons[3]?.pressed)) {
+      cameraMode = (cameraMode + 1) % 3;
+      notify('CAMERA MODE ' + ['CHASE', 'COCKPIT', 'CINEMATIC'][cameraMode]);
+    }
+
+    if (edgePressed('VIEW', pad.buttons[8]?.pressed)) {
+      toggleMap();
+    }
+
+    if (edgePressed('MENU', pad.buttons[9]?.pressed)) {
+      togglePause();
+    }
   }
 
-  ax += Number(!!keys.ArrowRight) - Number(!!keys.ArrowLeft);
-  ay += Number(!!keys.ArrowDown) - Number(!!keys.ArrowUp);
+  x += Number(!!keys.ArrowRight) - Number(!!keys.ArrowLeft);
+  y += Number(!!keys.ArrowDown) - Number(!!keys.ArrowUp);
 
   if (keys.KeyW) rt = 1;
   if (keys.KeyS) lt = 1;
 
-  if (keys.Space) boost = 1;
+  if (keys.KeyQ) rudder -= 1;
+  if (keys.KeyE) rudder += 1;
 
-  if (keys.KeyG && !keys._g) {
+  if (keys.KeyA) boost = 0.1;
+
+  if (edgePressed('KEY_G', !!keys.KeyG)) {
     gear = !gear;
-    keys._g = true;
+    updateGearVisual();
   }
 
-  if (!keys.KeyG) keys._g = false;
-
-  if (keys.KeyC && !keys._c) {
-    cameraMode = (cameraMode + 1) % 3;
-    keys._c = true;
-  }
-
-  if (!keys.KeyC) keys._c = false;
-
-  if (keys.KeyB && !keys._b) {
+  if (edgePressed('KEY_B', !!keys.KeyB)) {
     assist = !assist;
-    keys._b = true;
+    $('assistSetting').checked = assist;
   }
 
-  if (!keys.KeyB) keys._b = false;
+  if (edgePressed('KEY_C', !!keys.KeyC)) {
+    cameraMode = (cameraMode + 1) % 3;
+  }
 
-  if (keys.KeyM && !keys._m) {
+  if (edgePressed('KEY_M', !!keys.KeyM)) {
     toggleMap();
-    keys._m = true;
   }
 
-  if (!keys.KeyM) keys._m = false;
-
-  if (keys.Escape && !keys._esc) {
+  if (edgePressed('KEY_ESC', !!keys.Escape)) {
     togglePause();
-    keys._esc = true;
   }
-
-  if (!keys.Escape) keys._esc = false;
-
-  const dt = clock.getDelta();
 
   throttle = THREE.MathUtils.clamp(
-    throttle + (rt - lt) * 0.42 * dt,
+    throttle + (rt - lt) * 0.4 * clock.getDelta(),
     0,
     1
   );
 
   return {
-    ax: THREE.MathUtils.clamp(ax, -1, 1),
-    ay: THREE.MathUtils.clamp(ay, -1, 1),
-    cx,
-    cy
+    x: THREE.MathUtils.clamp(x, -1, 1),
+    y: THREE.MathUtils.clamp(y, -1, 1),
+    lookX,
+    lookY,
+    rudder: THREE.MathUtils.clamp(rudder, -1, 1)
   };
 }
 
-// FLIGHT PHYSICS
+/* ==========================================
+   FLIGHT MODEL
+========================================== */
 
 function updateFlight(dt) {
-  const controls = input();
+  const controls = readInput();
   const spec = aircraft[aircraftIndex];
 
   const mode = $('flightMode').value;
-  const flightMode = mode.toUpperCase();
+
+  const arcade = mode === 'arcade';
+  const realistic = mode === 'realistic';
 
   if (boost > 0) {
     boost = Math.max(0, boost - dt);
-    throttle = 1;
   }
 
-  const targetSpeed = throttle * spec.max;
+  const maxSpeed = spec.maxSpeed;
+
+  let targetSpeed = throttle * maxSpeed;
+
+  if (boost > 0) {
+    targetSpeed = maxSpeed * 1.08;
+  }
+
+  const accelerationFactor =
+    spec.acceleration / maxSpeed;
 
   speed += (
     targetSpeed - speed
-  ) * (spec.accel / spec.max) * dt * 2.4;
+  ) * accelerationFactor * dt * 2.2;
 
-  if (boost > 0) {
-    speed = Math.min(
-      spec.max * 1.08,
-      speed + spec.accel * dt * 1.3
-    );
-  }
+  speed = Math.max(0, speed);
 
-  const response =
-    mode === 'arcade' ? 2.8 :
-    mode === 'realistic' ? 1.05 : 1.8;
+  const speedRatio = THREE.MathUtils.clamp(
+    speed / maxSpeed,
+    0,
+    1.2
+  );
+
+  const lowSpeed = speed < spec.stall;
+
+  const response = arcade ? 3 : realistic ? 1.1 : 2;
+
+  const maxBank = arcade ? 1.05 : 0.75;
+
+  const targetRoll = controls.x * maxBank;
 
   roll += (
-    controls.ax * 0.8 - roll
-  ) * Math.min(1, dt * response * spec.turn);
+    targetRoll - roll
+  ) * Math.min(1, dt * response * spec.turnRate);
+
+  const targetPitch = -controls.y * 0.5;
 
   pitch += (
-    -controls.ay * 0.45 - pitch
-  ) * Math.min(1, dt * (assist ? 2.1 : 1.2));
+    targetPitch - pitch
+  ) * Math.min(1, dt * response);
 
   if (assist) {
     roll *= Math.pow(0.92, dt * 60);
-    pitch *= Math.pow(0.985, dt * 60);
+    pitch *= Math.pow(0.99, dt * 60);
   }
 
-  heading = (
-    heading +
-    roll * speed * 0.00065 * dt * 60 +
-    controls.ax * 0.12
-  ) % 360;
-
-  const climb = pitch * speed * 0.25 +
-    (speed < 75 ? -30 : 0);
-
-  vertical += (
-    climb - vertical
-  ) * Math.min(1, dt * 1.4);
-
-  alt = Math.max(0, alt + vertical * dt);
-
   const radians = heading * Math.PI / 180;
+
+  heading += (
+    roll * speedRatio * spec.turnRate * 28 +
+    controls.rudder * 20
+  ) * dt;
+
+  heading = (heading + 360) % 360;
+
+  let lift = pitch * speed * 0.22;
+
+  if (lowSpeed && !arcade) {
+    lift -= 65;
+  }
+
+  if (gear && altitude < 100) {
+    lift -= 12;
+  }
+
+  if (arcade) {
+    lift += 20;
+  }
+
+  verticalSpeed += (
+    lift - verticalSpeed
+  ) * Math.min(1, dt * 1.3);
+
+  altitude += verticalSpeed * dt;
+
+  altitude = Math.max(0, altitude);
 
   const forward = new THREE.Vector3(
     -Math.sin(radians),
@@ -625,312 +1315,446 @@ function updateFlight(dt) {
     -Math.cos(radians)
   );
 
-  jet.position.x += forward.x * speed * 1.72 * dt;
-  jet.position.z += forward.z * speed * 1.72 * dt;
-  jet.position.y = alt;
+  const distanceSpeed = speed * 1.72;
+
+  jet.position.x += forward.x * distanceSpeed * dt;
+  jet.position.z += forward.z * distanceSpeed * dt;
+  jet.position.y = altitude;
 
   jet.rotation.order = 'YXZ';
   jet.rotation.y = radians;
-  jet.rotation.z = -roll * 0.85;
+  jet.rotation.z = -roll;
   jet.rotation.x = pitch;
 
   distance += speed * 1.68781 * dt / 3600;
 
-  if (alt < 20 && speed < 100 && gear) {
-    speed = Math.max(0, speed - 12 * dt);
+  if (altitude <= 0.5) {
+    verticalSpeed = Math.max(0, verticalSpeed);
 
-    if (speed < 8) {
-      toast('LANDED · RUNWAY OPERATIONS COMPLETE');
-      throttle = 0.12;
+    if (gear && speed < 130) {
+      speed = Math.max(0, speed - 15 * dt);
+    } else if (!gear && speed > 80) {
+      notify('WARNING: GEAR RETRACTED');
     }
   }
 
   const glow = jet.getObjectByName('engineGlow');
 
   if (glow) {
-    glow.scale.setScalar(0.45 + throttle * 1.2);
-    glow.material.opacity = 0.25 + throttle * 0.6;
+    glow.scale.setScalar(
+      0.5 + throttle * 1.3 + (boost > 0 ? 0.7 : 0)
+    );
+
+    glow.material.opacity =
+      0.25 + throttle * 0.6;
   }
 
-  updateCamera(dt);
+  updateCamera(dt, controls);
   updateHUD();
 }
 
-// CAMERA SYSTEM
+/* ==========================================
+   CAMERA SYSTEM
+========================================== */
 
-function updateCamera(dt) {
-  const back = cameraMode === 1
-    ? new THREE.Vector3(0, 5, 12)
-    : cameraMode === 2
-      ? new THREE.Vector3(0, 28, 105)
-      : new THREE.Vector3(0, 18, 70);
+function updateCamera(dt, controls) {
+  cameraYaw -= controls.lookX * dt * 1.8;
+  cameraPitch -= controls.lookY * dt * 1.1;
+
+  cameraPitch = THREE.MathUtils.clamp(
+    cameraPitch,
+    -0.8,
+    0.8
+  );
 
   const rotation = new THREE.Euler(
-    pitch,
-    heading * Math.PI / 180,
+    pitch + cameraPitch,
+    heading * Math.PI / 180 + cameraYaw,
     0,
     'YXZ'
   );
 
-  back.applyEuler(rotation);
+  const target = jet.position.clone();
 
-  const target = jet.position.clone().add(
-    new THREE.Vector3(0, 3, 0)
-  );
-
-  const desired = jet.position.clone().add(back);
+  target.y += 3;
 
   if (cameraMode === 1) {
     const cockpitPosition = jet.localToWorld(
       new THREE.Vector3(0, 9, -12)
     );
 
-    camera.position.lerp(cockpitPosition, 0.18);
+    camera.position.lerp(cockpitPosition, 0.2);
+
+    const direction = new THREE.Vector3(
+      0,
+      0,
+      -150
+    );
+
+    direction.applyEuler(rotation);
 
     camera.lookAt(
-      target.clone().add(
-        new THREE.Vector3(0, 0, -120).applyEuler(rotation)
-      )
+      cockpitPosition.clone().add(direction)
     );
 
   } else {
-    camera.position.lerp(desired, 0.09);
+    const offset = cameraMode === 2
+      ? new THREE.Vector3(0, 35, 115)
+      : new THREE.Vector3(0, 20, 78);
+
+    offset.applyEuler(rotation);
+
+    const desired = jet.position.clone().add(offset);
+
+    camera.position.lerp(desired, 0.08);
     camera.lookAt(target);
+  }
+
+  if (cameraMode !== 1) {
+    camera.position.y = Math.max(
+      camera.position.y,
+      5
+    );
   }
 }
 
-// HUD
+/* ==========================================
+   HUD AND INSTRUMENTS
+========================================== */
 
 function updateHUD() {
   $('speed').textContent =
     String(Math.round(speed * 1.05)).padStart(3, '0');
 
   $('altitude').textContent =
-    String(Math.round(alt * 3.28084)).padStart(5, '0');
+    String(Math.round(altitude * 3.28084)).padStart(5, '0');
 
   $('vspeed').textContent =
-    (vertical >= 0 ? '+' : '') + Math.round(vertical * 196.85);
+    (verticalSpeed >= 0 ? '+' : '') +
+    Math.round(verticalSpeed * 196.85);
 
   $('heading').textContent =
-    String(Math.round((heading + 360) % 360)).padStart(3, '0');
+    String(Math.round(heading)).padStart(3, '0');
 
   $('throttle').textContent =
     String(Math.round(throttle * 100)).padStart(3, '0');
 
-  $('mode').textContent = $('flightMode').value.toUpperCase();
+  $('mode').textContent =
+    $('flightMode').value.toUpperCase();
 
-  $('gear').textContent = 'GEAR: ' + (gear ? 'DOWN' : 'UP');
+  $('gear').textContent =
+    'GEAR: ' + (gear ? 'DOWN' : 'UP');
 
   $('engine').textContent =
-    'ENGINE: ' + (throttle > 0 ? 'RUNNING' : 'IDLE');
+    'ENGINE: ' + (throttle > 0.02 ? 'RUNNING' : 'IDLE');
 
   $('distance').textContent =
     'DISTANCE: ' + distance.toFixed(1) + ' NM';
+
+  $('objective').textContent =
+    'FREE FLIGHT';
 }
 
-// MAP
+/* ==========================================
+   NAVIGATION MAP
+========================================== */
 
 function drawMap(canvas) {
   if (!canvas) return;
 
   const ctx = canvas.getContext('2d');
-  const width = canvas.width;
-  const height = canvas.height;
 
-  ctx.fillStyle = '#0b3448';
-  ctx.fillRect(0, 0, width, height);
+  const w = canvas.width;
+  const h = canvas.height;
 
-  for (let i = 0; i < 20; i++) {
+  ctx.fillStyle = '#0a3448';
+  ctx.fillRect(0, 0, w, h);
+
+  for (let i = 0; i < 35; i++) {
+    const x = hash(i, 2) * w;
+    const y = hash(i, 9) * h;
+
     ctx.beginPath();
 
     ctx.ellipse(
-      width * (0.25 + Math.random() * 0.5),
-      height * (0.2 + Math.random() * 0.6),
-      25 + Math.random() * 75,
-      12 + Math.random() * 35,
-      Math.random() * 3,
+      x,
+      y,
+      15 + hash(i, 4) * 65,
+      10 + hash(i, 7) * 35,
+      hash(i, 8) * 3,
       0,
       Math.PI * 2
     );
 
-    ctx.fillStyle = '#476b53';
+    ctx.fillStyle = '#476c51';
     ctx.fill();
   }
 
-  ctx.strokeStyle = '#a5e8f8';
+  ctx.strokeStyle = '#b8e8f7';
   ctx.lineWidth = 2;
+
   ctx.beginPath();
-  ctx.moveTo(width / 2 - 7, height / 2);
-  ctx.lineTo(width / 2, height / 2 - 12);
-  ctx.lineTo(width / 2 + 7, height / 2);
+  ctx.arc(w / 2, h / 2, 7, 0, Math.PI * 2);
   ctx.stroke();
 }
 
-function updateMini() {
+function updateMiniMap() {
   const canvas = $('miniMap');
   const ctx = canvas.getContext('2d');
 
-  ctx.fillStyle = '#09293a';
-  ctx.fillRect(0, 0, 150, 150);
+  const w = canvas.width;
+  const h = canvas.height;
 
-  for (let i = 0; i < 7; i++) {
-    ctx.fillStyle = '#41634c';
+  ctx.fillStyle = '#0a3043';
+  ctx.fillRect(0, 0, w, h);
+
+  for (let i = 0; i < 9; i++) {
     ctx.beginPath();
 
     ctx.ellipse(
-      (i * 41 + 17) % 150,
-      (i * 59 + 20) % 150,
-      18,
-      9,
-      0.5,
+      hash(i, 5) * w,
+      hash(i, 8) * h,
+      15 + hash(i, 2) * 20,
+      9 + hash(i, 3) * 14,
+      0.4,
       0,
-      7
+      Math.PI * 2
     );
 
+    ctx.fillStyle = '#436a4e';
     ctx.fill();
   }
 
-  ctx.fillStyle = '#7ceaff';
+  ctx.save();
+  ctx.translate(w / 2, h / 2);
+  ctx.rotate(-heading * Math.PI / 180);
+
+  ctx.fillStyle = '#a9edff';
   ctx.beginPath();
-  ctx.arc(75, 75, 4, 0, 7);
+  ctx.moveTo(0, -12);
+  ctx.lineTo(-6, 7);
+  ctx.lineTo(0, 4);
+  ctx.lineTo(6, 7);
+  ctx.closePath();
   ctx.fill();
 
-  ctx.strokeStyle = '#7ceaff';
-  ctx.beginPath();
-  ctx.moveTo(75, 75);
-
-  ctx.lineTo(
-    75 - Math.sin(heading * Math.PI / 180) * 17,
-    75 - Math.cos(heading * Math.PI / 180) * 17
-  );
-
-  ctx.stroke();
+  ctx.restore();
 }
 
-// GAME LOOP
+/* ==========================================
+   TERRAIN STREAMING
+========================================== */
+
+function updateTerrainStreaming() {
+  const tileSize = 6000;
+
+  const centerX = Math.round(jet.position.x / tileSize);
+  const centerZ = Math.round(jet.position.z / tileSize);
+
+  for (let ix = centerX - 3; ix <= centerX + 3; ix++) {
+    for (let iz = centerZ - 3; iz <= centerZ + 3; iz++) {
+      const exists = terrainTiles.some(
+        tile =>
+          tile.userData.tileX === ix &&
+          tile.userData.tileZ === iz
+      );
+
+      if (!exists) {
+        createTerrainTile(ix, iz);
+      }
+    }
+  }
+
+  for (let i = terrainTiles.length - 1; i >= 0; i--) {
+    const tile = terrainTiles[i];
+
+    if (
+      Math.abs(tile.userData.tileX - centerX) > 4 ||
+      Math.abs(tile.userData.tileZ - centerZ) > 4
+    ) {
+      scene.remove(tile);
+      tile.geometry.dispose();
+      terrainTiles.splice(i, 1);
+    }
+  }
+}
+
+/* ==========================================
+   GAME LOOP
+========================================== */
 
 function loop() {
   requestAnimationFrame(loop);
 
-  if (!renderer) return;
+  if (!renderer || !scene) return;
 
-  const dt = Math.min(clock.getDelta(), 0.05);
+  const dt = Math.min(clock.getDelta(), 0.04);
 
   if (active && !paused) {
     updateFlight(dt);
 
-    clouds.forEach(cloud => {
-      cloud.position.x -= dt * 4;
+    if (oceanMaterial) {
+      oceanMaterial.uniforms.time.value += dt;
+    }
 
-      if (cloud.position.x < jet.position.x - 25000) {
-        cloud.position.x = jet.position.x + 25000;
-      }
-    });
-
-    updateMini();
-  }
-
-  const now = performance.now();
-  frames++;
-
-  if (now - lastFrame > 1000) {
-    fps = frames;
-    frames = 0;
-    lastFrame = now;
-
-    $('fps').textContent = fps + ' FPS';
+    updateClouds(dt);
+    updateLighting(dt);
+    updateTerrainStreaming();
+    updateMiniMap();
   }
 
   renderer.render(scene, camera);
+
+  frameCount++;
+
+  const now = performance.now();
+
+  if (now - lastFpsTime >= 1000) {
+    $('fps').textContent =
+      frameCount + ' FPS';
+
+    frameCount = 0;
+    lastFpsTime = now;
+  }
 }
 
-// MENUS
+/* ==========================================
+   MENU SYSTEM
+========================================== */
 
-function resize() {
-  if (!renderer) return;
+function startFlight() {
+  $('menu').classList.add('hidden');
+  $('pause').classList.add('hidden');
 
-  renderer.setSize(innerWidth, innerHeight, false);
-
-  camera.aspect = innerWidth / innerHeight;
-  camera.updateProjectionMatrix();
-}
-
-function start() {
-  menu.classList.add('hidden');
-  pause.classList.add('hidden');
-  game.classList.remove('hidden');
+  $('game').classList.remove('hidden');
 
   active = true;
   paused = false;
 
-  jet.position.set(0, alt, 0);
+  jet.position.set(0, altitude, 0);
 
-  toast('FLIGHT CONTROLS ACTIVE');
+  clock.getDelta();
+
+  notify('FLIGHT SYSTEMS ONLINE');
 }
 
 function togglePause() {
   if (!active) return;
 
   paused = !paused;
-  pause.classList.toggle('hidden', !paused);
+
+  $('pause').classList.toggle('hidden', !paused);
+
+  if (!paused) {
+    clock.getDelta();
+  }
 }
 
 function toggleMap() {
-  const map = $('mapOverlay');
+  if (!active) return;
 
-  map.classList.toggle('hidden');
+  worldMapVisible = !worldMapVisible;
 
-  if (!map.classList.contains('hidden')) {
+  $('mapOverlay').classList.toggle(
+    'hidden',
+    !worldMapVisible
+  );
+
+  if (worldMapVisible) {
     drawMap($('largeMap'));
   }
 }
 
-function returnMenu() {
+function returnToMenu() {
   active = false;
   paused = false;
 
-  pause.classList.add('hidden');
-  game.classList.add('hidden');
-  menu.classList.remove('hidden');
+  $('pause').classList.add('hidden');
+  $('game').classList.add('hidden');
+  $('menu').classList.remove('hidden');
 }
 
-$('startBtn').onclick = start;
-
-$('resumeBtn').onclick = () => togglePause();
-
-$('returnBtn').onclick = returnMenu;
-
-$('settingsBtn').onclick = () =>
-  $('settingsPanel').classList.remove('hidden');
-
-$('closeSettings').onclick = () =>
-  $('settingsPanel').classList.add('hidden');
-
-$('worldBtn').onclick = () =>
-  $('mapPanel').classList.remove('hidden');
-
-$('closeMap').onclick = () =>
-  $('mapPanel').classList.add('hidden');
-
-$('aircraftBtn').onclick = () => {
-  aircraftIndex = (aircraftIndex + 1) % aircraft.length;
+function changeAircraft() {
+  aircraftIndex =
+    (aircraftIndex + 1) % aircraft.length;
 
   $('aircraftName').textContent =
     aircraft[aircraftIndex].name;
 
-  if (jet) rebuildJet();
-};
+  rebuildJet();
+}
+
+/* ==========================================
+   GRAPHICS SETTINGS
+========================================== */
+
+function applyQuality() {
+  const selected = $('quality').value;
+
+  if (selected === currentQuality) return;
+
+  currentQuality = selected;
+
+  notify('GRAPHICS SETTINGS UPDATED');
+
+  // Rebuild only after returning to the menu.
+  renderer.setPixelRatio(
+    Math.min(
+      window.devicePixelRatio || 1,
+      qualitySettings[currentQuality].pixelRatio
+    )
+  );
+
+  renderer.setSize(innerWidth, innerHeight, false);
+
+  renderer.shadowMap.enabled =
+    qualitySettings[currentQuality].shadows;
+}
+
+/* ==========================================
+   EVENT LISTENERS
+========================================== */
+
+$('startBtn').addEventListener('click', startFlight);
+
+$('aircraftBtn').addEventListener('click', changeAircraft);
+
+$('settingsBtn').addEventListener('click', () => {
+  $('settingsPanel').classList.remove('hidden');
+});
+
+$('closeSettings').addEventListener('click', () => {
+  applyQuality();
+
+  assist = $('assistSetting').checked;
+
+  $('settingsPanel').classList.add('hidden');
+});
+
+$('worldBtn').addEventListener('click', () => {
+  drawMap($('worldMap'));
+  $('mapPanel').classList.remove('hidden');
+});
+
+$('closeMap').addEventListener('click', () => {
+  $('mapPanel').classList.add('hidden');
+});
+
+$('resumeBtn').addEventListener('click', togglePause);
+
+$('returnBtn').addEventListener('click', returnToMenu);
+
+$('assistSetting').addEventListener('change', event => {
+  assist = event.target.checked;
+});
 
 window.addEventListener('keydown', event => {
   keys[event.code] = true;
 
-  if ([
-    'Space',
-    'ArrowUp',
-    'ArrowDown',
-    'ArrowLeft',
-    'ArrowRight'
-  ].includes(event.code)) {
+  if (
+    ['Space', 'ArrowUp', 'ArrowDown',
+      'ArrowLeft', 'ArrowRight'].includes(event.code)
+  ) {
     event.preventDefault();
   }
 });
@@ -942,7 +1766,7 @@ window.addEventListener('keyup', event => {
 window.addEventListener('resize', resize);
 
 window.addEventListener('gamepadconnected', () => {
-  toast('XBOX CONTROLLER CONNECTED');
+  notify('XBOX CONTROLLER CONNECTED');
 });
 
 document.addEventListener('visibilitychange', () => {
@@ -951,4 +1775,17 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
-init();
+function resize() {
+  if (!renderer || !camera) return;
+
+  renderer.setSize(innerWidth, innerHeight, false);
+
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+}
+
+/* ==========================================
+   START
+========================================== */
+
+initialize();
