@@ -1,0 +1,146 @@
+
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#071522">
+  <title>JETSTREAM — Open World Flight Simulator</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="loading" class="screen">
+  <div class="brand">JET<span>STREAM</span></div>
+  <div class="load-track">
+    <div id="loadbar"></div>
+  </div>
+  <p id="loadtext">INITIALIZING FLIGHT SYSTEMS...</p>
+  <p class="small">Three.js Engine · WebGL</p>
+</div>
+
+<div id="menu" class="screen hidden">
+  <div class="menu-panel">
+    <div class="brand">JET<span>STREAM</span></div>
+    <p class="eyebrow">OPEN WORLD FLIGHT SIMULATOR</p>
+    <p class="sub">THE SKY IS YOURS.</p>
+
+    <div class="menu-buttons">
+      <button id="startBtn" class="primary">START FLIGHT</button>
+      <button id="aircraftBtn">
+        AIRCRAFT SELECTION
+        <b id="aircraftName">F-22 RAPTOR</b>
+      </button>
+      <button id="worldBtn">WORLD MAP</button>
+      <button id="settingsBtn">SETTINGS</button>
+    </div>
+
+    <div id="menuHint">Press A / Enter to start</div>
+  </div>
+
+  <div id="settingsPanel" class="modal hidden">
+    <h2>FLIGHT SETTINGS</h2>
+
+    <label>
+      Graphics quality
+      <select id="quality">
+        <option value="low">Performance</option>
+        <option value="medium" selected>Balanced</option>
+        <option value="high">High</option>
+      </select>
+    </label>
+
+    <label>
+      Flight model
+      <select id="flightMode">
+        <option value="assisted">Assisted</option>
+        <option value="realistic">Realistic</option>
+        <option value="arcade">Arcade</option>
+      </select>
+    </label>
+
+    <label>
+      Master volume
+      <input id="volume" type="range" min="0" max="100" value="55">
+    </label>
+
+    <p class="small">
+      Xbox: Left stick pitch/roll · RT/LT throttle ·
+      A boost · B assist · X gear · Y camera ·
+      LB/RB rudder · View map · Menu pause
+    </p>
+
+    <button id="closeSettings" class="primary">DONE</button>
+  </div>
+
+  <div id="mapPanel" class="modal hidden">
+    <h2>WORLD MAP</h2>
+    <p>JETSTREAM ARCHIPELAGO</p>
+    <canvas id="worldMap" width="520" height="300"></canvas>
+    <button id="closeMap" class="primary">BACK</button>
+  </div>
+</div>
+
+<div id="game" class="hidden">
+  <canvas id="scene"></canvas>
+
+  <div id="hud">
+    <div class="hud-top">
+      <div class="hud-brand">JET<span>STREAM</span></div>
+      <div id="weather">CLEAR · DAY</div>
+      <div id="fps">-- FPS</div>
+    </div>
+
+    <div class="readout left">
+      <div class="label">AIRSPEED</div>
+      <div><span id="speed">000</span><small> KTS</small></div>
+      <div class="label">ALTITUDE</div>
+      <div><span id="altitude">00000</span><small> FT</small></div>
+      <div class="label">VERTICAL SPEED</div>
+      <div><span id="vspeed">+000</span><small> FT/MIN</small></div>
+    </div>
+
+    <div class="readout right">
+      <div class="label">HEADING</div>
+      <div><span id="heading">000</span><small>°</small></div>
+      <div class="label">THROTTLE</div>
+      <div><span id="throttle">055</span><small>%</small></div>
+      <div class="label">FLIGHT MODE</div>
+      <div><span id="mode">ASSISTED</span></div>
+    </div>
+
+    <div class="reticle"><span></span></div>
+
+    <div class="bottom-hud">
+      <span id="gear">GEAR: DOWN</span>
+      <span id="engine">ENGINE: RUNNING</span>
+      <span id="distance">DISTANCE: 0.0 NM</span>
+      <span id="objective">FREE FLIGHT</span>
+    </div>
+
+    <div id="mini">
+      <canvas id="miniMap" width="150" height="150"></canvas>
+    </div>
+
+    <div id="toast"></div>
+  </div>
+
+  <div id="pause" class="screen hidden">
+    <div class="menu-panel">
+      <div class="brand">JET<span>STREAM</span></div>
+      <h2>FLIGHT PAUSED</h2>
+      <button id="resumeBtn" class="primary">RESUME FLIGHT</button>
+      <button id="returnBtn">RETURN TO MAIN MENU</button>
+    </div>
+  </div>
+
+  <div id="mapOverlay" class="hidden">
+    <h2>WORLD MAP</h2>
+    <canvas id="largeMap" width="640" height="360"></canvas>
+    <p>Press VIEW / M to close</p>
+  </div>
+</div>
+
+<script type="module" src="game.js"></script>
+</body>
+</html>
