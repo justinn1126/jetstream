@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>JETSTREAM — Open World Flight Simulator</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="data:,">
+</head>
+<body>
+  <canvas id="view"></canvas>
+  <canvas id="hud" hidden></canvas>
+
+  <div id="map" hidden>
+    <canvas id="map-canvas"></canvas>
+    <div class="map-bar">
+      <span id="map-info"></span>
+      <div>
+        <button id="map-in" type="button">RB Zoom +</button>
+        <button id="map-out" type="button">LB Zoom −</button>
+        <button id="map-way" type="button">Ⓐ Waypoint</button>
+        <button id="map-fly" type="button">Ⓧ Fly there</button>
+        <button id="map-close" type="button">Ⓑ Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="menu" hidden></div>
+  <div id="toasts" aria-live="polite"></div>
+
+  <div id="loading">
+    <h1>JETSTREAM</h1>
+    <div class="track"><div id="load-bar"></div></div>
+    <p id="load-label">Loading engine…</p>
+  </div>
+
+  <div id="error" hidden>
+    <h2>JETSTREAM could not continue</h2>
+    <p id="error-text"></p>
+    <button type="button" id="error-reload">Reload (Ⓐ / Enter)</button>
+  </div>
+
+  <script>
+    // Classic script so that module loading failures are still reported.
+    (function () {
+      var shown = false;
+      window.jetstreamError = function (msg) {
+        if (shown) return;
+        shown = true;
+        document.getElementById('error-text').textContent = msg;
+        document.getElementById('error').hidden = false;
+        document.getElementById('loading').hidden = true;
+        var reload = document.getElementById('error-reload');
+        reload.onclick = function () { location.reload(); };
+        reload.focus();
+        setInterval(function () {
+          var pads = navigator.getGamepads ? navigator.getGamepads() : [];
+          for (var i = 0; i < pads.length; i++) if (pads[i] && pads[i].buttons[0].pressed) location.reload();
+        }, 100);
+      };
+      window.addEventListener('error', function (e) {
+        if (!window.jetstreamReady) window.jetstreamError(e.message || 'A game file failed to load. Check that every file was uploaded, then reload.');
+      }, true);
+      window.addEventListener('unhandledrejection', function (e) {
+        if (!window.jetstreamReady) window.jetstreamError(String(e.reason));
+      });
+      if (location.protocol === 'file:') {
+        window.jetstreamError('Browsers block game modules opened straight from disk. Upload the folder to a web host, or run "python -m http.server" inside it and open http://localhost:8000.');
+      }
+    })();
+  </script>
+  <script type="module" src="main.js"></script>
+</body>
+</html>

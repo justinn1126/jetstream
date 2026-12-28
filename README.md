@@ -1,75 +1,29 @@
-
 # JETSTREAM
 
-Open-world 3D browser flight simulator.
+An open-world 3D jet flight simulator for the browser, built for Xbox (Microsoft Edge) and desktop.
+Plain HTML, CSS and JavaScript with Three.js r170 (included). No build step and no external requests.
 
-## Features
+## Put it online
+Upload these files to any static web host that serves over HTTPS.
+- **Netlify:** drag the folder onto https://app.netlify.com/drop
+- **GitHub Pages:** push the files to a repository, then Settings > Pages > deploy from the branch root
 
-- Procedural terrain
-- Ocean environment
-- Aircraft selection
-- Flight physics
-- Xbox Gamepad API support
-- Keyboard controls
-- HUD and minimap
-- Multiple camera modes
-- Flight assistance
-- Boost system
-- Landing gear
-- Pause menu
-- Graphics settings
+Then type the address into Microsoft Edge on your Xbox.
 
-## Controls
+## Run on a computer
+    python -m http.server 8000      (inside this folder)
+and open http://localhost:8000. Opening index.html straight from disk does not work.
 
-### Xbox Controller
+## Xbox tips
+- Press any button once so Edge exposes the controller to the page.
+- If an on-screen pointer moves instead of the aircraft, hold the Menu button to switch Edge to game controls,
+  or use Edge's full-screen option.
+- If the frame rate is low: Graphics Settings > Preset > Low.
 
-| Button | Action |
-|---|---|
-| Left Stick | Pitch and roll |
-| RT | Increase throttle |
-| LT | Decrease throttle |
-| A | Boost |
-| B | Flight assistance |
-| X | Landing gear |
-| Y | Change camera |
-| View | World map |
-| Menu | Pause |
+## Flying
+Take off: hold RT, and at about 150 knots (fighters) pull the left stick back. Press X to raise the gear.
+Land: gear down, slow to roughly 1.35x takeoff speed, follow the PAPI lights (two white, two red), touch down gently.
+The full control list is under Settings > Controller & keyboard guide.
 
-### Keyboard
-
-| Key | Action |
-|---|---|
-| Arrow keys | Flight controls |
-| W | Increase throttle |
-| S | Decrease throttle |
-| Space | Boost |
-| G | Landing gear |
-| B | Flight assistance |
-| C | Change camera |
-| M | World map |
-| Escape | Pause |
-
-## Deployment
-
-This project uses Three.js through a CDN.
-
-Deploy using GitHub Pages:
-
-1. Upload all four files.
-2. Open repository Settings.
-3. Select Pages.
-4. Select Deploy from a branch.
-5. Select main and root directory.
-6. Save.
-
-Open the generated HTTPS website in Microsoft Edge.
-
-## Development
-
-Built using:
-- HTML5
-- CSS3
-- JavaScript ES Modules
-- Three.js
-- WebGL
-- Gamepad API
+## Files
+All files sit together at the top level. Upload every one of them.
