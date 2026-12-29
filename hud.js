@@ -1,8 +1,9 @@
 // Canvas HUD, mini-map and world map rendering.
-import { height, surfaceColor, sitesNear, clamp, toLocal } from './terrain.js';
+import { MAP, height, surfaceColor, sitesNear, clamp, toLocal } from './terrain.js';
 import { MODE_LABEL } from './physics.js';
 import { CAMERA_LABEL } from './camera.js';
 import { WEATHER } from './environment.js';
+import { NYC_LABELS } from './city-nyc.js';
 
 const GREEN = '#8dffc0', DIM = 'rgba(141,255,192,0.65)', AMBER = '#ffc857', RED = '#ff5a5a';
 
@@ -290,6 +291,12 @@ export class WorldMap {
       if (s.type === 'city') { g.fillRect(x - 5, y - 5, 10, 10); }
       else { g.save(); g.translate(x, y); g.rotate(s.heading); g.fillRect(-2.5, -9, 5, 18); g.restore(); g.beginPath(); g.arc(x, y, 3, 0, 7); g.fill(); }
       if (this.extent < 90000 || s.id.startsWith('home')) label(s.name + (visited[s.id] ? ' ✓' : ''), x + 10, y);
+    }
+    if (MAP === 'nyc') for (const m of NYC_LABELS) {
+      if (!m.big && this.extent > 45000) continue;
+      g.textAlign = 'center';
+      label(m.t, sx(m.x), sy(m.z));
+      g.textAlign = 'left';
     }
     if (waypoint) { g.strokeStyle = '#ff7ad9'; g.lineWidth = 3; g.beginPath(); g.arc(sx(waypoint.x), sy(waypoint.z), 10, 0, 7); g.stroke(); }
     if (flight) {

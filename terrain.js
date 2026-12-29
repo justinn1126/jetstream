@@ -1,7 +1,12 @@
 // Deterministic world definition. Shared by the main thread and the terrain worker.
 // Units are metres. North is -Z, east is +X, sea level is y = 0.
 
+import { nycHeight, coast, borough, inPark, NYC_SITES } from './nyc.js';
+
 export const SITE_CELL = 22000;
+// Which map is loaded. The worker has its own copy and is told with every job.
+export let MAP = 'original';
+export function setMap(id) { if (id !== MAP) { MAP = id; siteCache.clear(); } }
 export const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 export const lerp = (a, b, t) => a + (b - a) * t;
 export const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
@@ -86,7 +91,9 @@ export function sitesInCell(cx, cz) {
   let list = siteCache.get(key);
   if (list) return list;
   list = [];
-  if (cx === 0 && cz === 0) {
+  if (MAP === 'nyc') {
+    list.push(...NYC_SITES.filter((s) => Math.round(s.x / SITE_CELL) === cx && Math.round(s.z / SITE_CELL) === cz));
+  } else if (cx === 0 && cz === 0) {
     list.push(makeSite('home', 'airport', 'Haven International', 0, 0, 0));
     list.push(makeSite('homecity', 'city', 'Port Haven', 5200, -3200, 0));
     list.push(makeSite('homebase', 'airbase', 'Ironwood Air Base', -8200, 6800, Math.PI / 2));
@@ -126,6 +133,7 @@ export function fromLocal(s, u, v) {
 }
 
 export function height(x, z, oct = 7) {
+  if (MAP === 'nyc') return nycGround(x, z);
   let h = naturalHeight(x, z, oct);
   const cx = Math.round(x / SITE_CELL), cz = Math.round(z / SITE_CELL);
   for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
@@ -156,6 +164,30 @@ export function height(x, z, oct = 7) {
   return h;
 }
 
+// Coast and hills, levelled around the runways.
+function nycGround(x, z) {
+  let h = nycHeight(x, z);
+  for (const s of NYC_SITES) {
+    if (Math.abs(x - s.x) > 3000 || Math.abs(z - s.z) > 3000) continue;
+    const l = toLocal(s, x, z);
+    const out = Math.hypot(Math.max(0, l.u - 460, -90 - l.u), Math.max(0, Math.abs(l.v) - s.len / 2 - 120));
+    if (out < 150) h = lerp(s.elev, h, smooth(0, 150, out));
+  }
+  return h;
+}
+
+function nycColor(x, z, h, ny) {
+  const v = noise(x / 90, z / 90, 5), d = coast(x, z);
+  if (h < 0.5) return mix3(C.seabed, C.sand, smooth(-14, 0.5, h));
+  if (inPark(x, z)) return mix3(C.forest, C.meadow, clamp(0.4 + v, 0, 1));
+  const b = borough(x, z);
+  let c = mix3([0.085, 0.085, 0.082], [0.17, 0.16, 0.14], clamp(0.5 + v, 0, 1));
+  // Leafier towards the edges of the region.
+  if (b >= 5) c = mix3(c, C.grass, clamp(0.4 + noise(x / 800, z / 800, 6), 0, 0.85));
+  if (d < 30) c = mix3(C.rock, c, clamp(d / 30, 0, 1));
+  return mix3(c, C.rock, smooth(0.2, 0.4, 1 - ny));
+}
+
 export function climate(x, z, h) {
   // South (+Z) is warm, north (-Z) is cold, with noisy boundaries.
   const temp = clamp(0.5 + z / 70000 + fbm(x / 21000, z / 21000, 3, 101) * 0.75 - Math.max(0, h) / 3600, 0, 1);
@@ -171,6 +203,7 @@ const C = {
 const mix3 = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
 
 export function surfaceColor(x, z, h, ny) {
+  if (MAP === 'nyc') return nycColor(x, z, h, ny);
   const { temp, moist } = climate(x, z, h);
   const v = noise(x / 420, z / 420, 5);
   let c = mix3(C.grass, C.meadow, clamp(0.5 + v, 0, 1));
@@ -237,7 +270,7 @@ export function buildTile(x0, z0, size, treeDensity) {
         if (s.type === 'city') { if (Math.hypot(x - s.x, z - s.z) < 1850) blocked = true; }
         else { const l = toLocal(s, x, z); if (Math.abs(l.u) < 620 && Math.abs(l.v) < s.len / 2 + 900) blocked = true; }
       }
-      if (blocked) continue;
+      if (blocked || (MAP === 'nyc' && !inPark(x, z))) continue;
       const { temp, moist } = climate(x, z, h);
       const clump = noise(x / 650, z / 650, 44) * 0.6 + (moist - 0.45) * 1.7;
       const r = hash(wx, wz, 3);

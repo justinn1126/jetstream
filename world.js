@@ -1,6 +1,7 @@
 // Streaming quadtree terrain, vegetation, cities and airfields.
 import * as THREE from './three.module.min.js';
-import { buildTile, buildShoreMap, sitesNear, fromLocal, hash, clamp } from './terrain.js';
+import { MAP, setMap, buildTile, buildShoreMap, sitesNear, fromLocal, hash, clamp } from './terrain.js';
+import { NYCCity } from './city-nyc.js';
 import { patchMaterial, shared, makeNoiseTexture } from './environment.js';
 
 const ROOT = 32768, LEAF = 1024;
@@ -69,9 +70,10 @@ export class World {
   onWorker(w, m) {
     if (m.type === 'tile') {
       w.busy--;
+      if (m.map !== MAP) return;          // requested before the map was switched
       this.pending.delete(m.key);
       this.addTile(m.key, m.data);
-    } else if (m.type === 'shore') { this.shorePending = false; this.ocean.setShore(m); }
+    } else if (m.type === 'shore') { this.shorePending = false; if (m.map === MAP) this.ocean.setShore(m); }
   }
 
   makeIndex() {
@@ -199,7 +201,7 @@ export class World {
         if (w.busy >= 2) break;
         w.busy++;
         this.pending.add(node.key);
-        w.postMessage({ type: 'tile', key: node.key, x0: node.x, z0: node.z, size: node.size, density });
+        w.postMessage({ type: 'tile', map: MAP, key: node.key, x0: node.x, z0: node.z, size: node.size, density });
       } else {
         this.addTile(node.key, buildTile(node.x, node.z, node.size, density));
         break;
@@ -273,6 +275,29 @@ export class World {
     else this.request(n, dist);
   }
 
+  // Swaps the whole world for another map.
+  setMap(id) {
+    if (id === MAP) return false;
+    setMap(id);
+    this.rebuild();
+    this.pending.clear();
+    for (const s of this.sites.values()) this.dropSite(s);
+    this.sites.clear();
+    this.ocean.shore = null;
+    this.city?.dispose();
+    this.city = id === 'nyc' ? new NYCCity(this.scene, this) : null;
+    return true;
+  }
+
+  dropSite(s) {
+    this.scene.remove(s.group);
+    s.group.traverse((o) => {
+      if (o.isInstancedMesh) o.dispose();
+      if (o.geometry) o.geometry.dispose();
+      if (o.material?.map && o.material !== this.buildingMat) { o.material.map.dispose(); o.material.dispose(); }
+    });
+  }
+
   // ------------------------------------------------------------ sites
   buildCity(site) {
     const g = new THREE.Group(), boxes = [], rnd = (i, j, k) => hash(i + Math.round(site.x), j + Math.round(site.z), k);
@@ -325,7 +350,7 @@ export class World {
   }
 
   runwayTexture(site) {
-    const num = ((Math.round((site.heading * 180 / Math.PI) / 10) + 35) % 36) + 1;
+    const num = site.num ?? ((Math.round((site.heading * 180 / Math.PI) / 10) + 35) % 36) + 1;
     const other = ((num + 17) % 36) + 1;
     return canvasTex(128, 2048, (g, w, h) => {
       g.fillStyle = '#35383b'; g.fillRect(0, 0, w, h);
@@ -430,15 +455,7 @@ export class World {
   updateSites(px, pz) {
     const near = sitesNear(px, pz, Math.min(this.settings.viewDistance, 26000));
     const want = new Set(near.map((s) => s.id));
-    for (const [id, s] of this.sites) if (!want.has(id)) {
-      this.scene.remove(s.group);
-      s.group.traverse((o) => {
-        if (o.isInstancedMesh) o.dispose();
-        if (o.geometry) o.geometry.dispose();
-        if (o.material?.map && o.material !== this.buildingMat) { o.material.map.dispose(); o.material.dispose(); }
-      });
-      this.sites.delete(id);
-    }
+    for (const [id, s] of this.sites) if (!want.has(id)) { this.dropSite(s); this.sites.delete(id); }
     near.sort((a, b) => Math.hypot(a.x - px, a.z - pz) - Math.hypot(b.x - px, b.z - pz));
     for (const site of near) if (!this.sites.has(site.id)) {
       const built = site.type === 'city' ? this.buildCity(site) : this.buildAirfield(site);
@@ -451,6 +468,7 @@ export class World {
   }
 
   buildingHit(x, y, z, r) {
+    if (this.city?.hit(x, y, z, r)) return true;
     for (const s of this.sites.values()) {
       if (Math.abs(x - s.site.x) > 2200 || Math.abs(z - s.site.z) > 2200) continue;
       for (const b of s.boxes) if (y < b.top && Math.abs(x - b.x) < b.hw + r && Math.abs(z - b.z) < b.hd + r) return true;
@@ -462,6 +480,7 @@ export class World {
     this.origin.set(x, 0, z);
     for (const t of this.tiles.values()) t.group.position.set(t.x - x, 0, t.z - z);
     for (const s of this.sites.values()) s.group.position.set(s.site.x - x, s.site.elev, s.site.z - z);
+    this.city?.root.position.set(-x, 0, -z);
   }
 
   // Drops all tiles so that quality changes take effect.
@@ -479,11 +498,12 @@ export class World {
     this.dispatch();
     if (this.frame % 4 === 0) this.updateSites(px, pz);
     this.updatePapi(px, py, pz);
+    this.city?.update(px, pz, this.origin, v);
     if (this.frame % 60 === 0) for (const [key, t] of this.tiles) if (this.frame - t.used > 240) this.removeTile(key);
 
     const s = this.ocean.shore;
     if (!this.shorePending && (!s || Math.hypot(px - s.cx, pz - s.cz) > 1800)) {
-      const msg = { type: 'shore', cx: Math.round(px / 100) * 100, cz: Math.round(pz / 100) * 100, extent: 12000, res: 192 };
+      const msg = { type: 'shore', map: MAP, cx: Math.round(px / 100) * 100, cz: Math.round(pz / 100) * 100, extent: 12000, res: 192 };
       if (this.workers.length) { this.shorePending = true; this.workers[0].postMessage(msg); }
       else this.ocean.setShore({ ...msg, res: 64, data: buildShoreMap(msg.cx, msg.cz, msg.extent, 64) });
     }

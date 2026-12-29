@@ -1,5 +1,7 @@
 import * as THREE from './three.module.min.js';
-import { height, sitesNear, fromLocal, clamp } from './terrain.js';
+import { MAP, height, sitesNear, fromLocal, clamp } from './terrain.js';
+import { geo } from './nyc.js';
+import { PlanarReflection } from './reflection.js';
 import { Environment, Ocean, WEATHER, shared, patchMaterial } from './environment.js';
 import { World } from './world.js';
 import { AIRCRAFT, createAircraft } from './aircraft.js';
@@ -7,7 +9,7 @@ import { Flight, MODES, MODE_LABEL } from './physics.js';
 import { Input } from './input.js';
 import { Sound } from './audio.js';
 import { CameraRig, Cockpit, CAMERA_LABEL, CAMERAS } from './camera.js';
-import { Post } from './post.js';
+import { Post, GRADES } from './post.js';
 import { Missions, CHALLENGES } from './missions.js';
 import { Hud, WorldMap } from './hud.js';
 import { Menu } from './menu.js';
@@ -16,14 +18,14 @@ const $ = (id) => document.getElementById(id);
 const isXbox = /Xbox/i.test(navigator.userAgent);
 
 const PRESETS = {
-  low: { renderScale: 0.67, viewDistance: 26000, lod: 1.25, trees: 0.4, clouds: 'low', ao: false, motionBlur: false, bloom: false, aa: true, shadows: false },
-  medium: { renderScale: 0.85, viewDistance: 40000, lod: 1.45, trees: 0.8, clouds: 'medium', ao: true, motionBlur: true, bloom: true, aa: true, shadows: true },
-  high: { renderScale: 1, viewDistance: 60000, lod: 1.8, trees: 1.3, clouds: 'high', ao: true, motionBlur: true, bloom: true, aa: true, shadows: true },
+  low: { renderScale: 0.67, viewDistance: 26000, lod: 1.25, trees: 0.4, clouds: 'low', ao: false, motionBlur: false, bloom: false, aa: true, shadows: false, reflections: false, godRays: false },
+  medium: { renderScale: 0.85, viewDistance: 40000, lod: 1.45, trees: 0.8, clouds: 'medium', ao: true, motionBlur: true, bloom: true, aa: true, shadows: true, reflections: true, godRays: true },
+  high: { renderScale: 1, viewDistance: 60000, lod: 1.8, trees: 1.3, clouds: 'high', ao: true, motionBlur: true, bloom: true, aa: true, shadows: true, reflections: true, godRays: true },
 };
 const DEFAULTS = {
   preset: 'medium', ...PRESETS.medium, dynamicRes: true,
   mode: 'assisted', sensitivity: 1, invertY: false, volume: 0.6, shake: 1, showFps: true, showHud: true, rumble: true,
-  timeRate: 60, time: 10.5, weather: 'scattered', aircraft: 0,
+  timeRate: 60, time: 10.5, weather: 'scattered', aircraft: 0, map: 'original', grade: 'golden',
 };
 const settings = { ...DEFAULTS };
 try { Object.assign(settings, JSON.parse(localStorage.getItem('jetstream-settings') || '{}')); } catch { /* storage unavailable */ }
@@ -38,6 +40,20 @@ let renderer, scene, camera, env, ocean, world, post, hud, worldMap, rig, cockpi
 let flight, plane, fireball;
 const fps = { value: 60, acc: 0, n: 0 };
 let dynScale = 1;
+let mirror;
+const MAPS = {
+  original: { name: 'Original World', field: 'Haven International', air: { x: 1500, z: 2500, heading: -0.35, alt: 900, note: 'Skip the takeoff: 900 m over the coast' } },
+  nyc: { name: 'New York City', field: 'John F. Kennedy Intl', air: (() => { const [x, z] = geo(40.668, -74.047); return { x, z, heading: 0.55, alt: 480, note: 'Skip the takeoff: over the harbour, Manhattan ahead' }; })() },
+};
+const home = () => sitesNear(0, 0, 40000).find((s) => s.id === (MAP === 'nyc' ? 'jfk' : 'home'));
+
+function setMap(id) {
+  settings.map = MAPS[id] ? id : 'original';
+  missions.stop();
+  missions.clearRings();
+  game.waypoint = null;
+  if (world.setMap(settings.map)) { game.nearSites = []; hud.mini.view = worldMap.raster.view = null; }
+}
 
 function progress(pct, label) {
   $('load-bar').style.width = pct + '%';
@@ -81,7 +97,9 @@ async function init() {
   worldMap = new WorldMap($('map-canvas'));
   menu = new Menu($('menu'), sound);
   missions = new Missions(scene, { toast, result: showResult, sound: (n) => sound[n]() });
+  mirror = new PlanarReflection();
   setAircraft(settings.aircraft);
+  setMap(settings.map);
   applySettings();
 
   await progress(68, 'Streaming terrain around Haven International…');
@@ -213,8 +231,15 @@ function mainMenu() {
   return {
     id: 'main', title: 'JETSTREAM', subtitle: `Open-world jet flight  •  ${missions.rank}  •  ${missions.save.score} pts  •  ${(missions.save.distance / 1000).toFixed(0)} km flown`,
     items: [
-      { id: 'btn-start', label: 'Start Flight', note: `${AIRCRAFT[settings.aircraft].name} on the runway at Haven International`, action: () => startFlight('runway') },
-      { id: 'btn-air', label: 'Start Airborne', note: 'Skip the takeoff: 900 m over the coast', action: () => startFlight('air') },
+      { id: 'btn-start', label: 'Start Flight', note: `${AIRCRAFT[settings.aircraft].name} on the runway at ${MAPS[MAP].field}`, action: () => startFlight('runway') },
+      { id: 'btn-air', label: 'Start Airborne', note: MAPS[MAP].air.note, action: () => startFlight('air') },
+      {
+        id: 'opt-map', label: 'Map', value: () => MAPS[MAP].name,
+        change: () => {
+          setMap(MAP === 'nyc' ? 'original' : 'nyc');
+          resetToRunway(); saveSettings(); menu.render();
+        },
+      },
       { id: 'btn-aircraft', label: 'Aircraft Selection', action: () => menu.push(aircraftMenu) },
       { id: 'btn-challenges', label: 'Challenges', note: 'Landings and timed gate runs', action: () => menu.push(challengeMenu) },
       { id: 'btn-map', label: 'World Map', action: () => openMap('menu') },
@@ -303,6 +328,9 @@ function graphicsMenu() {
       toggle('Motion blur', 'motionBlur', g),
       toggle('Bloom', 'bloom', g),
       toggle('Edge smoothing', 'aa', g),
+      toggle('Water reflections (New York)', 'reflections', g),
+      toggle('Light shafts (New York)', 'godRays', g),
+      option('Colour grade (New York)', 'grade', Object.keys(GRADES), Object.values(GRADES).map((v) => v.label)),
       { id: 'btn-back', label: 'Back', action: () => menu.back() },
     ],
   };
@@ -357,7 +385,7 @@ function setAircraft(i) {
   plane.add(createAircraft(AIRCRAFT[settings.aircraft]));
   flight = new Flight(AIRCRAFT[settings.aircraft], world);
   flight.mode = settings.mode;
-  window.__jet = { game, settings, get flight() { return flight; }, world, env, rig, menu, missions, post, input, renderer, camera };
+  window.__jet = { game, settings, startFlight, placeFlight, setMap, get flight() { return flight; }, world, env, rig, menu, missions, post, input, renderer, camera };
 }
 
 function placeFlight(x, y, z, heading, speed, throttle) {
@@ -371,7 +399,7 @@ function placeFlight(x, y, z, heading, speed, throttle) {
 }
 
 function resetToRunway(site) {
-  site ||= sitesNear(0, 0, 100)[0];
+  site ||= home();
   const p = fromLocal(site, 0, -site.len / 2 + 200);
   placeFlight(p.x, site.elev + 0.55 + flight.spec.gear, p.z, site.heading, 0, 0);
 }
@@ -381,7 +409,7 @@ function nearestAirfield(x, z) {
     const list = sitesNear(x, z, r).filter((s) => s.type !== 'city');
     if (list.length) return list.sort((a, b) => Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z))[0];
   }
-  return sitesNear(0, 0, 100)[0];
+  return home();
 }
 
 function airStart(x, z, heading, alt) {
@@ -400,7 +428,7 @@ function startFlight(where) {
   if (where === 'runway') resetToRunway();
   else if (where === 'nearest') resetToRunway(nearestAirfield(flight.pos.x, flight.pos.z));
   else if (where === 'recover') airStart(flight.pos.x, flight.pos.z, flight.heading * Math.PI / 180, 700);
-  else if (where === 'air') airStart(1500, 2500, -0.35, 900);
+  else if (where === 'air') { const a = MAPS[MAP].air; airStart(a.x, a.z, a.heading, a.alt); }
   resume();
   hint(flight.onGround
     ? (input.lastDevice === 'keyboard' ? 'Hold SHIFT for throttle, then press S to lift off' : 'Hold RT for throttle, then pull the left stick back to lift off')
@@ -409,6 +437,8 @@ function startFlight(where) {
 
 function startChallenge(id) {
   sound.unlock();
+  setMap('original');           // challenges are laid out on the original map
+  saveSettings();
   const s = missions.start(id);
   if (!s) return;
   if (s.approach) {
@@ -631,11 +661,28 @@ function renderFrame(dt) {
   world.update(flight.pos.x, flight.pos.y, flight.pos.z);
   ocean.update(camera, o, env.cur);
   updateExplosion(dt);
+  const nyc = MAP === 'nyc';
+  const wet = nyc && settings.reflections && camera.position.y > 0.5;
+  if (wet) {
+    mirror.setSize(post.w, post.h);
+    env.dome.visible = false;
+    mirror.render(renderer, scene, camera, [ocean.mesh, env.dome]);
+    env.dome.visible = true;
+  }
+  ocean.uniforms.uMirrorOn.value = wet ? 1 : 0;
+  ocean.uniforms.uMirror.value = wet ? mirror.target.texture : null;
+  ocean.uniforms.uMirrorMatrix.value.copy(mirror.matrix);
   if (inCockpit) cockpit.update(dt, flight, camera, shared.uLightDir.value, shared.uNight.value);
 
   const frac = flight.speed / flight.spec.vmax;
   post.render(scene, camera, {
     flash: env.lightning,
+    grade: nyc ? settings.grade : 'classic',
+    bloom: nyc ? 0.55 + shared.uNight.value * 0.25 : 0.55,
+    sun: nyc && shared.uSunDir.value.y > -0.05 ? {
+      dir: shared.uSunDir.value, color: shared.uSunColor.value,
+      strength: 0.55 * clamp((shared.uSunDir.value.y + 0.05) * 8, 0, 1) * clamp(1 - (shared.uCover.value - 0.6) * 3, 0, 1),
+    } : null,
     exposure: 0.95 + shared.uNight.value * 0.5,
     speed: flying ? clamp(frac, 0, 1) : 0,
     blur: flying && !flight.crashed ? clamp((flight.speed - 90) / 450, 0, 0.8) + flight.boost * 0.15 : 0,

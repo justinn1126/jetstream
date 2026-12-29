@@ -4,6 +4,15 @@ import { fullscreenPass, makeCloudPass } from './environment.js';
 
 const hdr = (w, h, extra = {}) => new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, depthBuffer: false, ...extra });
 
+// Colour grades: shadow tint, highlight tint, saturation, contrast.
+export const GRADES = {
+  classic: { label: 'Classic', shadow: [0.94, 0.99, 1.08], high: [1.04, 1.0, 0.95], sat: 1.12, contrast: 0.18 },
+  golden: { label: 'Golden hour', shadow: [0.93, 0.95, 1.08], high: [1.12, 1.0, 0.86], sat: 1.18, contrast: 0.24 },
+  teal: { label: 'Teal and orange', shadow: [0.82, 1.03, 1.13], high: [1.12, 0.99, 0.86], sat: 1.15, contrast: 0.3 },
+  neon: { label: 'Neon night', shadow: [0.96, 0.9, 1.18], high: [1.08, 0.96, 1.08], sat: 1.3, contrast: 0.28 },
+  noir: { label: 'Noir', shadow: [0.96, 0.99, 1.05], high: [1.02, 1.0, 0.97], sat: 0.08, contrast: 0.5 },
+};
+
 export class Post {
   constructor(renderer, settings) {
     this.r = renderer;
@@ -40,7 +49,8 @@ export class Post {
 
     this.final = fullscreenPass(`
       varying vec2 vUv;
-      uniform sampler2D tScene, tDepth, tCloud, tBloom;
+      uniform sampler2D tScene, tDepth, tCloud, tBloom, tShafts;
+      uniform vec3 uShaftColor, uShadowTint, uHighTint; uniform float uSat, uContrast;
       uniform vec2 uTexel; uniform float uNear, uFar, uAO, uBlur, uBloom, uExposure, uAA, uFlash, uProjY, uAspect, uRain, uSpeed;
       uniform mat4 uReproject, uInvProj;
       float linZ(float d){ return 2.0 * uNear * uFar / (uFar + uNear - (d * 2.0 - 1.0) * (uFar - uNear)); }
@@ -103,14 +113,15 @@ export class Post {
           col *= 1.0 - min(occ / 5.0 * uAO, 0.6) * (1.0 - smoothstep(1500.0, 2500.0, z));
         }
         col += texture2D(tBloom, vUv).rgb * uBloom;
+        col += texture2D(tShafts, vUv).r * uShaftColor;
         col = col * uExposure + uFlash;
         vec3 m = aces(col);
         // Cinematic grade: cool shadows, warm highlights, gentle contrast.
         float l = dot(m, vec3(0.299, 0.587, 0.114));
-        m = mix(vec3(l), m, 1.12);
-        m *= mix(vec3(0.94, 0.99, 1.08), vec3(1.04, 1.0, 0.95), smoothstep(0.05, 0.7, l));
+        m = mix(vec3(l), m, uSat);
+        m *= mix(uShadowTint, uHighTint, smoothstep(0.05, 0.7, l));
         m = pow(max(m, 0.0), vec3(1.0 / 2.2));
-        m = mix(m, m * m * (3.0 - 2.0 * m), 0.18);
+        m = mix(m, m * m * (3.0 - 2.0 * m), uContrast);
         vec2 p = vUv - 0.5;
         m *= 1.0 - dot(p, p) * (0.35 + uSpeed * 0.35);
         m += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;
@@ -120,8 +131,32 @@ export class Post {
       uTexel: { value: new THREE.Vector2() }, uCloudTexel: { value: new THREE.Vector2() }, uNear: { value: 2 }, uFar: { value: 90000 }, uAO: { value: 0.8 }, uBlur: { value: 0 },
       uBloom: { value: 0.5 }, uExposure: { value: 0.9 }, uAA: { value: 1 }, uFlash: { value: 0 }, uProjY: { value: 1 },
       uAspect: { value: 1.7 }, uRain: { value: 0 }, uSpeed: { value: 0 },
+      tShafts: { value: null }, uShaftColor: { value: new THREE.Vector3() },
+      uShadowTint: { value: new THREE.Vector3(0.94, 0.99, 1.08) }, uHighTint: { value: new THREE.Vector3(1.04, 1, 0.95) },
+      uSat: { value: 1.12 }, uContrast: { value: 0.18 },
       uReproject: { value: new THREE.Matrix4() }, uInvProj: { value: new THREE.Matrix4() },
     });
+
+    // Volumetric light: march from each pixel towards the sun, gathering sky that nothing blocks.
+    this.shafts = hdr(4, 4);
+    this.shaftPass = fullscreenPass(`
+      varying vec2 vUv; uniform sampler2D tDepth, tCloud; uniform vec2 uSun; uniform float uAspect;
+      void main(){
+        vec2 step_ = (uSun - vUv) / 40.0;
+        float jitter = fract(52.98 * fract(dot(gl_FragCoord.xy, vec2(0.0671, 0.00584))));
+        vec2 uv = vUv + step_ * jitter;
+        float sum = 0.0, w = 1.0;
+        for (int i = 0; i < 40; i++) {
+          if (uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0) {
+            float open_ = step(0.99999, texture2D(tDepth, uv).r) * texture2D(tCloud, uv).a;
+            vec2 d = (uv - uSun) * vec2(uAspect, 1.0);
+            sum += open_ * exp(-dot(d, d) * 14.0) * w;
+          }
+          uv += step_; w *= 0.965;
+        }
+        gl_FragColor = vec4(vec3(sum / 14.0), 1.0);
+      }`, { tDepth: { value: null }, tCloud: { value: null }, uSun: { value: new THREE.Vector2() }, uAspect: { value: 1.7 } });
+    this.sunClip = new THREE.Vector3();
 
     this.white = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1); this.white.needsUpdate = true;
     this.prevViewProj = new THREE.Matrix4();
@@ -134,6 +169,7 @@ export class Post {
     this.scene.setSize(w, h);
     const d = this.settings.clouds === 'low' ? 3 : 2;
     this.clouds.setSize(Math.max(2, w / d | 0), Math.max(2, h / d | 0));
+    this.shafts.setSize(Math.max(2, w >> 1), Math.max(2, h >> 1));
     this.bloomA.setSize(Math.max(2, w >> 2), Math.max(2, h >> 2));
     this.bloomB.setSize(Math.max(2, w >> 2), Math.max(2, h >> 2));
   }
@@ -176,7 +212,7 @@ export class Post {
     u.tDepth.value = this.scene.depthTexture;
     u.tCloud.value = cloudTex;
     u.tBloom.value = s.bloom ? this.bloomA.texture : this.white;
-    u.uBloom.value = s.bloom ? 0.55 : 0;
+    u.uBloom.value = s.bloom ? (o.bloom ?? 0.55) : 0;
     u.uTexel.value.set(1 / this.w, 1 / this.h);
     u.uCloudTexel.value.set(1 / this.clouds.width, 1 / this.clouds.height);
     u.uNear.value = camera.near; u.uFar.value = camera.far;
@@ -187,6 +223,31 @@ export class Post {
     u.uFlash.value = o.flash * 0.25;
     u.uExposure.value = o.exposure;
     u.uSpeed.value = o.speed;
+
+    const grade = GRADES[o.grade] || GRADES.classic;
+    u.uShadowTint.value.fromArray(grade.shadow); u.uHighTint.value.fromArray(grade.high);
+    u.uSat.value = grade.sat; u.uContrast.value = grade.contrast;
+
+    let shaft = 0;
+    if (o.sun && s.godRays) {
+      // Project the sun; fade the effect out as it leaves the view.
+      const p = this.sunClip.copy(o.sun.dir).multiplyScalar(1000).add(camera.position).applyMatrix4(camera.matrixWorldInverse);
+      if (p.z < 0) {
+        p.applyMatrix4(camera.projectionMatrix);
+        const off = Math.max(Math.abs(p.x), Math.abs(p.y));
+        shaft = o.sun.strength * Math.min(1, Math.max(0, (1.8 - off) / 0.8));
+        if (shaft > 0.001) {
+          const su = this.shaftPass.uniforms;
+          su.tDepth.value = this.scene.depthTexture; su.tCloud.value = cloudTex;
+          su.uSun.value.set(p.x * 0.5 + 0.5, p.y * 0.5 + 0.5); su.uAspect.value = camera.aspect;
+          this.shaftPass.render(r, this.shafts);
+        }
+      }
+    }
+    u.tShafts.value = shaft > 0.001 ? this.shafts.texture : this.white;
+    const c = o.sun?.color;
+    if (shaft > 0.001) u.uShaftColor.value.set(c.r, c.g, c.b).multiplyScalar(shaft);
+    else u.uShaftColor.value.set(0, 0, 0);
 
     this.viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     if (this.hasPrev && s.motionBlur && o.blur > 0) {

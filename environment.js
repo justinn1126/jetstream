@@ -483,6 +483,7 @@ export class Ocean {
       uWaveOrigin: { value: new THREE.Vector2() },
       uRipple: { value: makeNoiseTexture(256, 8, 4, 900, 1.3) },
       uRough: { value: 1 },
+      uMirror: { value: null }, uMirrorMatrix: { value: new THREE.Matrix4() }, uMirrorOn: { value: 0 },
     };
     const WAVES = /* glsl */`
       // Wave vectors are integer multiples of 2PI/4000 m so origin shifts are seamless.
@@ -509,6 +510,7 @@ export class Ocean {
       fragmentShader: /* glsl */`
         uniform vec2 uWaveOrigin; uniform float uRough;
         uniform sampler2D uShore, uRipple; uniform vec3 uShoreRect;
+        uniform sampler2D uMirror; uniform mat4 uMirrorMatrix; uniform float uMirrorOn;
         varying vec3 vPos;
         ${GLSL_COMMON}
         ${WAVES}
@@ -539,6 +541,16 @@ export class Ocean {
             float t = ${(CLOUD_BASE + 300).toFixed(1)} / R.y;
             float c = cloudCoverAt(vPos.xz + R.xz * t) * exp(-t / 30000.0);
             refl = mix(refl, skyColor(vec3(0.0,1.0,0.0)) * 0.6 + uSunColor * 0.45 * (1.0 - uNight), c * 0.7);
+          }
+          if (uMirrorOn > 0.5) {
+            // Ripples push the lookup sideways and stretch it vertically, like real water.
+            vec4 mp = uMirrorMatrix * vec4(vPos.x, 0.0, vPos.z, 1.0);
+            vec2 muv = mp.xy / mp.w + vec2(slope.x * 0.05, slope.y * 0.11);
+            if (mp.w > 0.0 && muv.x > 0.0 && muv.x < 1.0 && muv.y > 0.0 && muv.y < 1.0) {
+              vec4 m = texture2D(uMirror, muv);
+              refl = mix(refl, m.rgb, clamp(m.a, 0.0, 1.0));
+              F = max(F, 0.12 * m.a);
+            }
           }
           vec2 suv = (vPos.xz - uShoreRect.xy) / uShoreRect.z + 0.5;
           float depth = 40.0;

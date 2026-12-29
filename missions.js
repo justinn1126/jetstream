@@ -1,6 +1,6 @@
 // Rings, checkpoints, challenges, exploration rewards and saved progress.
 import * as THREE from './three.module.min.js';
-import { height, hash, sitesNear, fromLocal, clamp } from './terrain.js';
+import { MAP, height, hash, sitesNear, fromLocal, clamp } from './terrain.js';
 
 const RING_CELL = 3200;
 
@@ -51,6 +51,7 @@ export class Missions {
   }
 
   updateRings(px, pz) {
+    if (MAP !== 'original') { if (this.rings.size) this.clearRings(); return; }
     const want = new Set(), span = 3;
     const add = (r) => {
       want.add(r.id);
