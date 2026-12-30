@@ -103,7 +103,9 @@ export class Flight {
       acc.addScaledVector(right, -this.beta * kl * q * 2.2);
     }
     this.vel.addScaledVector(acc, dt);
-    if (!this.onGround && gust) this.pos.addScaledVector(gust, dt);
+    // Wind gusts now influence aircraft momentum instead of translating the
+    // aircraft position directly, so crosswinds build gradually and feel physical.
+    if (!this.onGround && gust) this.vel.addScaledVector(gust, dt * 0.22);
 
     // Control authority follows dynamic pressure.
     const eff = clamp(q / (s.vstall * s.vstall * 2.2), 0.08, 1);
